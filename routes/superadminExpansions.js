@@ -6,7 +6,7 @@ import ExpansionRequest, { EXPANSION_STATUSES } from '../models/ExpansionRequest
 import { setSetting } from '../models/PlatformSetting.js'
 import { logActivity } from '../models/ActivityLog.js'
 import { expansionLabel, extraFeeSetting, fulfillExpansion, syncExtraFee } from '../utils/expansion.js'
-import { dueInfo } from '../utils/billing.js'
+import { dueInfo, defaultMonthlyFee } from '../utils/billing.js'
 import { badRequest, notFound } from '../utils/http.js'
 
 /*
@@ -33,8 +33,9 @@ router.get('/pending-count', async (req, res) => {
 
 router.get('/', async (req, res) => {
   const filter = EXPANSION_STATUSES.includes(req.query.status) ? { status: req.query.status } : { status: { $ne: 'Cancelled' } }
-  const [fee, rows, pending] = await Promise.all([
+  const [fee, defaultFee, rows, pending] = await Promise.all([
     extraFeeSetting(),
+    defaultMonthlyFee(),
     ExpansionRequest.find(filter).sort({ createdAt: -1 }).limit(200)
       .populate('tenant', 'name slug status plan monthlyFee extraFee trialEndsAt subscriptionEndsAt').populate('business', 'name').lean(),
     ExpansionRequest.countDocuments({ status: 'Pending' })
@@ -45,7 +46,7 @@ router.get('/', async (req, res) => {
     rows: rows.map(r => ({
       ...r,
       businessName: r.data.businessName || r.business?.name || r.tenant?.name || '',
-      tenant: r.tenant ? { _id: r.tenant._id, name: r.tenant.name, slug: r.tenant.slug, ...dueInfo(r.tenant) } : null
+      tenant: r.tenant ? { _id: r.tenant._id, name: r.tenant.name, slug: r.tenant.slug, ...dueInfo(r.tenant, defaultFee) } : null
     }))
   })
 })

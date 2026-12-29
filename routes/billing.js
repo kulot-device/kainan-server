@@ -5,7 +5,7 @@ import { logActivity } from '../models/ActivityLog.js'
 import { protect, requireRole } from '../middleware/auth.js'
 import { badRequest, forbidden } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
-import { dueInfo } from '../utils/billing.js'
+import { dueInfo, defaultFeeOf } from '../utils/billing.js'
 import { alertPayment } from '../utils/push.js'
 
 /*
@@ -41,7 +41,7 @@ router.get('/', async (req, res) => {
     getSetting('billing'),
     BillingPayment.find({ tenant: req.tenantId }).select(PAYMENT_FIELDS).sort({ createdAt: -1 }).limit(60).lean()
   ])
-  res.json({ ...dueInfo(req.tenant), payTo: publicPayTo(settings), payments })
+  res.json({ ...dueInfo(req.tenant, defaultFeeOf(settings)), payTo: publicPayTo(settings), payments })
 })
 
 router.post('/payments', async (req, res) => {

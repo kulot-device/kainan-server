@@ -1260,6 +1260,25 @@ test('billing: bayad ng Owner, verify/reject/record ng SA, paalala, push alerts'
   assert.equal(r.data.payTo.gcashNumber, '0917 000 0000')
   assert.ok(r.data.payTo.qrImage.startsWith('data:image/png'))
 
+  // Default na monthly fee: para lang sa mga walang sariling fee
+  const own = 777
+  await api('PATCH', `/superadmin/tenants/${tid}`, { token: sa, body: { monthlyFee: own } })
+  const setFee = v => api('PUT', '/superadmin/billing/settings', { token: sa, body: { gcashNumber: '0917 000 0000', defaultMonthlyFee: v } })
+  assert.equal((await setFee(-1)).status, 400)
+  assert.equal((await setFee('abc')).status, 400)
+  assert.equal((await setFee('350')).data.defaultMonthlyFee, 350)
+  assert.equal((await api('GET', '/billing', { token: oTok })).data.monthlyFee, own)
+  await api('PATCH', `/superadmin/tenants/${tid}`, { token: sa, body: { monthlyFee: 0 } })
+  assert.deepEqual([350, 350], (({ monthlyFee, totalFee }) => [monthlyFee, totalFee])((await api('GET', '/billing', { token: oTok })).data))
+  const row = (await api('GET', '/superadmin/tenants', { token: sa })).data.rows.find(t => t._id === tid)
+  assert.deepEqual([row.monthlyFee, row.planFee], [0, 350])
+  assert.ok((await api('GET', '/superadmin/billing', { token: sa })).data.summary.expectedMonthly >= 350)
+  // Hindi nabubura kapag hindi ipinadala (lumang client); blangko = tanggalin
+  await api('PUT', '/superadmin/billing/settings', { token: sa, body: { gcashNumber: '0917 000 0000' } })
+  assert.equal((await api('GET', '/superadmin/billing/settings', { token: sa })).data.defaultMonthlyFee, 350)
+  await setFee('')
+  assert.equal((await api('GET', '/billing', { token: oTok })).data.monthlyFee, 0)
+
   // Paalala sa Owner kapag ≤ 7 araw na lang
   assert.equal((await api('GET', '/notices', { token: oTok })).data.billing, null)
   await api('PATCH', `/superadmin/tenants/${tid}`, { token: sa, body: { subscriptionEndsAt: addDays(today, 3) } })

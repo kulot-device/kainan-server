@@ -7,7 +7,7 @@ import { logActivity } from '../models/ActivityLog.js'
 import { protect, requireRole } from '../middleware/auth.js'
 import { BUSINESS_TYPES, getPreset } from '../presets/index.js'
 import { expansionLabel, extraFeeSetting } from '../utils/expansion.js'
-import { dueInfo } from '../utils/billing.js'
+import { dueInfo, defaultMonthlyFee } from '../utils/billing.js'
 import { alertExpansion } from '../utils/push.js'
 import { badRequest, notFound } from '../utils/http.js'
 
@@ -27,12 +27,13 @@ const FIELDS = '_id kind status business branch data note fee rejectReason reque
 const str = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 router.get('/', async (req, res) => {
-  const [fee, businesses, requests] = await Promise.all([
+  const [fee, defaultFee, businesses, requests] = await Promise.all([
     extraFeeSetting(),
+    defaultMonthlyFee(),
     Business.find({ tenant: req.tenantId }).select('name businessType themeColor').sort({ createdAt: 1 }).lean(),
     ExpansionRequest.find({ tenant: req.tenantId }).select(FIELDS).sort({ createdAt: -1 }).limit(30).lean()
   ])
-  const { monthlyFee, extraFee, totalFee } = dueInfo(req.tenant)
+  const { monthlyFee, extraFee, totalFee } = dueInfo(req.tenant, defaultFee)
   res.json({
     fee,
     monthlyFee,

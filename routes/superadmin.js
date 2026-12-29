@@ -14,6 +14,7 @@ import { parseMessengerId } from '../utils/messenger.js'
 import { createTenantWithOwner, trialEnd } from './setup.js'
 import { HttpError, badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
+import { defaultMonthlyFee } from '../utils/billing.js'
 import billingRoutes from './superadminBilling.js'
 import expansionRoutes, { businessNames } from './superadminExpansions.js'
 import pushRoutes from './superadminPush.js'
@@ -112,6 +113,7 @@ router.get('/tenants', async (req, res) => {
   const m = rows => new Map(rows.map(r => [String(r._id), r]))
   const U = m(users); const B = m(branches); const S = m(sales)
   const today = toBusinessDate()
+  const defaultFee = await defaultMonthlyFee()
   const rows = tenants.map(t => {
     const k = String(t._id)
     return {
@@ -124,6 +126,7 @@ router.get('/tenants', async (req, res) => {
       trialEndsAt: t.trialEndsAt || null,
       subscriptionEndsAt: t.subscriptionEndsAt || null,
       monthlyFee: t.monthlyFee || 0,
+      planFee: t.monthlyFee || defaultFee, // ang talagang sinisingil
       extraFee: t.extraFee || 0,
       limits: t.limits || { branches: 0, users: 0 },
       contactNumber: t.contactNumber || '',
@@ -203,6 +206,7 @@ router.get('/tenants/:id', async (req, res) => {
     businessNames(tid)
   ])
   res.json({
+    defaultMonthlyFee: await defaultMonthlyFee(),
     tenant: { ...tenant, status: tenant.status || 'Active', plan: tenant.plan || 'Basic' },
     branches: branches.map(b => ({ ...b, businessName: b.business ? names.get(String(b.business)) || '' : tenant.name })),
     users: users.sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role)),

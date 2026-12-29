@@ -6,7 +6,7 @@ import { getSetting, setSetting } from '../models/PlatformSetting.js'
 import { logActivity } from '../models/ActivityLog.js'
 import { badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey, addDays } from '../utils/dates.js'
-import { dueInfo, extendedEnd } from '../utils/billing.js'
+import { dueInfo, extendedEnd, defaultFeeOf, defaultMonthlyFee } from '../utils/billing.js'
 import { normalizeMessengerId, isMessengerLinkable, messengerPageOf } from '../utils/messenger.js'
 import { publicPayTo } from './billing.js'
 
@@ -56,7 +56,8 @@ router.get('/', async (req, res) => {
 
   const today = toBusinessDate()
   const monthStart = `${today.slice(0, 7)}-01`
-  const [rows, counts, monthAgg, tenants] = await Promise.all([
+  const [defaultFee, rows, counts, monthAgg, tenants] = await Promise.all([
+    defaultMonthlyFee(),
     BillingPayment.find(filter).sort({ createdAt: -1 }).limit(300).populate('tenant', 'name slug status plan monthlyFee extraFee trialEndsAt subscriptionEndsAt').lean(),
     BillingPayment.aggregate([{ $group: { _id: '$status', n: { $sum: 1 }, amount: { $sum: '$amount' } } }]),
     BillingPayment.aggregate([
@@ -73,7 +74,7 @@ router.get('/', async (req, res) => {
   // Dapat singilin: lampas na o matatapos sa loob ng 7 araw
   const soon = addDays(today, 7)
   const dueSoon = tenants
-    .map(t => ({ _id: t._id, name: t.name, slug: t.slug, contactNumber: t.contactNumber || '', ...dueInfo(t, today) }))
+    .map(t => ({ _id: t._id, name: t.name, slug: t.slug, contactNumber: t.contactNumber || '', ...dueInfo(t, defaultFee, today) }))
     .filter(t => t.dueDate && t.dueDate <= soon)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
 
@@ -84,15 +85,15 @@ router.get('/', async (req, res) => {
       pendingAmount,
       collectedThisMonth: monthAgg[0]?.amount || 0,
       paymentsThisMonth: monthAgg[0]?.n || 0,
-      // Inaasahang kita kada buwan mula sa mga Active na may monthly fee
-      expectedMonthly: tenants.filter(t => t.status === 'Active').reduce((s, t) => s + (t.monthlyFee || 0) + (t.extraFee || 0), 0),
+      // Inaasahang kita kada buwan mula sa mga Active
+      expectedMonthly: tenants.filter(t => t.status === 'Active').reduce((s, t) => s + dueInfo(t, defaultFee, today).totalFee, 0),
       overdue: dueSoon.filter(t => t.daysLeft < 0).length,
       dueSoon: dueSoon.filter(t => t.daysLeft >= 0).length
     },
     dueSoon,
     rows: rows.map(p => ({
       ...p,
-      tenant: p.tenant ? { _id: p.tenant._id, name: p.tenant.name, slug: p.tenant.slug, ...dueInfo(p.tenant, today) } : null
+      tenant: p.tenant ? { _id: p.tenant._id, name: p.tenant.name, slug: p.tenant.slug, ...dueInfo(p.tenant, defaultFee, today) } : null
     }))
   })
 })
@@ -171,7 +172,7 @@ router.post('/', async (req, res) => {
 })
 
 // Kung saan magbabayad ang mga tindahan
-const settingsOut = s => ({ ...publicPayTo(s), messengerPage: messengerPageOf(s) })
+const settingsOut = s => ({ ...publicPayTo(s), messengerPage: messengerPageOf(s), defaultMonthlyFee: defaultFeeOf(s) })
 router.get('/settings', async (req, res) => res.json(settingsOut(await getSetting('billing'))))
 
 router.put('/settings', async (req, res) => {
@@ -180,8 +181,10 @@ router.put('/settings', async (req, res) => {
   for (const k of Object.keys(s)) if (k !== 'qrImage') s[k] = s[k].trim().slice(0, k === 'instructions' ? 600 : 80)
   if (s.qrImage && !/^data:image\/(png|jpeg|webp);base64,/.test(s.qrImage)) throw badRequest('PNG, JPG o WebP lang ang QR.')
   if (s.qrImage.length > 700_000) throw badRequest('Masyadong malaki ang QR image (hanggang ~500 KB).')
+  const current = await getSetting('billing')
+  s.defaultMonthlyFee = b.defaultMonthlyFee === undefined ? defaultFeeOf(current) : amountOf(b.defaultMonthlyFee || 0)
   // Page kung saan magme-message ang bagong rehistro; blangko = walang Messenger na hakbang
-  s.messengerPage = b.messengerPage === undefined ? messengerPageOf(await getSetting('billing')) : normalizeMessengerId(b.messengerPage, { preferUsername: true })
+  s.messengerPage = b.messengerPage === undefined ? messengerPageOf(current) : normalizeMessengerId(b.messengerPage, { preferUsername: true })
   if (s.messengerPage === null || (s.messengerPage && (!isMessengerLinkable(s.messengerPage) || s.messengerPage.startsWith('share/')))) throw badRequest('Facebook Page: ilagay ang username o link ng Page (hal. rdtsystemsph).')
   await setSetting('billing', s)
   await saLog(req, { event: 'TENANT_UPDATED', detail: 'Binago ang payment details ng billing' })
