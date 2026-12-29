@@ -1260,6 +1260,13 @@ test('billing: bayad ng Owner, verify/reject/record ng SA, paalala, push alerts'
   assert.equal(r.data.payTo.gcashNumber, '0917 000 0000')
   assert.ok(r.data.payTo.qrImage.startsWith('data:image/png'))
 
+  // QR: link o path sa sariling site; hindi nabubura ang ibang detalye
+  const setQr = qrImage => api('PUT', '/superadmin/billing/settings', { token: sa, body: { qrImage } })
+  for (const bad of ['//iba.com/qr.png', 'http://iba.com/qr.png', 'javascript:alert(1)', '/images/a b.png']) assert.equal((await setQr(bad)).status, 400, bad)
+  assert.equal((await setQr('/images/gcash-qr.png')).data.qrImage, '/images/gcash-qr.png')
+  r = await setQr('https://example.com/qr.png?x=1')
+  assert.deepEqual([r.data.qrImage, r.data.gcashNumber, r.data.gcashName], ['https://example.com/qr.png?x=1', '0917 000 0000', 'RDT Systems'])
+
   // Default na monthly fee: para lang sa mga walang sariling fee
   const own = 777
   await api('PATCH', `/superadmin/tenants/${tid}`, { token: sa, body: { monthlyFee: own } })

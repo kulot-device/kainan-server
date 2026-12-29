@@ -177,11 +177,15 @@ router.get('/settings', async (req, res) => res.json(settingsOut(await getSettin
 
 router.put('/settings', async (req, res) => {
   const b = req.body || {}
-  const s = publicPayTo(b)
-  for (const k of Object.keys(s)) if (k !== 'qrImage') s[k] = s[k].trim().slice(0, k === 'instructions' ? 600 : 80)
-  if (s.qrImage && !/^data:image\/(png|jpeg|webp);base64,/.test(s.qrImage)) throw badRequest('PNG, JPG o WebP lang ang QR.')
-  if (s.qrImage.length > 700_000) throw badRequest('Masyadong malaki ang QR image (hanggang ~500 KB).')
   const current = await getSetting('billing')
+  const s = publicPayTo({ ...current, ...b }) // ang hindi ipinadala ay hindi binabago
+  for (const k of Object.keys(s)) if (k !== 'qrImage') s[k] = s[k].trim().slice(0, k === 'instructions' ? 600 : 80)
+  // Na-upload na larawan, https://... o larawan sa sariling site (/images/...). Bawal ang "//" (ibang host).
+  s.qrImage = s.qrImage.trim()
+  if (s.qrImage.startsWith('data:')) {
+    if (!/^data:image\/(png|jpeg|webp);base64,/.test(s.qrImage)) throw badRequest('PNG, JPG o WebP lang ang QR.')
+  } else if (s.qrImage && (s.qrImage.length > 500 || !/^(https:\/\/\S+|\/(?!\/)[\w\-./]+)$/i.test(s.qrImage))) throw badRequest('QR: mag-upload ng larawan, o maglagay ng https://... o /images/...')
+  if (s.qrImage.length > 700_000) throw badRequest('Masyadong malaki ang QR image (hanggang ~500 KB).')
   s.defaultMonthlyFee = b.defaultMonthlyFee === undefined ? defaultFeeOf(current) : amountOf(b.defaultMonthlyFee || 0)
   // Page kung saan magme-message ang bagong rehistro; blangko = walang Messenger na hakbang
   s.messengerPage = b.messengerPage === undefined ? messengerPageOf(current) : normalizeMessengerId(b.messengerPage, { preferUsername: true })
