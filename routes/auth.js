@@ -103,7 +103,7 @@ router.post('/login', async (req, res) => {
 
 /*
 | Mungkahing store code habang nagta-type sa login (walang login).
-| Pangalan at code lang, hindi bababa sa 3 letra at hanggang 5 resulta, para
+| Pangalan, code at uri (para sa background ng login page) lang, hindi bababa sa 3 letra at hanggang 5 resulta, para
 | hindi basta makuha ang buong listahan ng mga tindahan.
 */
 router.get('/stores', async (req, res) => {
@@ -113,8 +113,13 @@ router.get('/stores', async (req, res) => {
   // Simula ng alinmang salita
   const slug = new RegExp(`(^|-)${safe.toLowerCase().replace(/\s+/g, '-')}`)
   const name = new RegExp(`(^|[\\s-])${safe}`, 'i')
-  const rows = await Tenant.find({ isActive: true, $or: [{ slug }, { name }] }).select('name slug').sort({ name: 1 }).limit(5).lean()
-  res.json(rows.map(t => ({ name: t.name, slug: t.slug })))
+  const [exact, rows] = await Promise.all([
+    Tenant.findOne({ isActive: true, slug: q.toLowerCase() }).select('name slug businessType').lean(),
+    Tenant.find({ isActive: true, $or: [{ slug }, { name }] }).select('name slug businessType').sort({ name: 1 }).limit(5).lean()
+  ])
+  // Laging kasama ang eksaktong code kahit marami ang kapareho
+  const list = exact ? [exact, ...rows.filter(t => t.slug !== exact.slug)].slice(0, 5) : rows
+  res.json(list.map(t => ({ name: t.name, slug: t.slug, type: t.businessType })))
 })
 
 router.get('/me', protect, async (req, res) => {

@@ -1450,13 +1450,16 @@ test('pera ng may-ari: gastos, inilagay at kinuha sa kaha, reports', async () =>
 test('login: mungkahing store code', async () => {
   const { data: reg } = await register({ businessName: "Tiya Zeny's Bulalohan", businessType: 'kainan' })
   const find = async q => (await api('GET', `/auth/stores?q=${encodeURIComponent(q)}`)).data
-  const hit = { name: "Tiya Zeny's Bulalohan", slug: reg.tenant.slug }
+  const hit = { name: "Tiya Zeny's Bulalohan", slug: reg.tenant.slug, type: 'kainan' }
   assert.deepEqual(await find('ze'), []) // kulang sa 3 letra
   for (const q of ['tiya z', 'ZENY', 'bulal', reg.tenant.slug]) assert.deepEqual(await find(q), [hit], q)
   assert.deepEqual(await find('lalohan'), []) // simula lang ng salita
   for (const q of ['...', '.*.*', '(((', '\\\\\\']) assert.deepEqual(await find(q), [], q)
   for (let i = 0; i < 6; i++) await register({ businessName: `Zyxkainan ${i}`, businessType: 'kainan' })
   assert.equal((await find('zyxk')).length, 5)
+  // Eksaktong code: laging kasama, kahit huli sa ayos ng pangalan
+  const { data: cafe } = await register({ businessName: 'Zyxkainan Zzz', slug: 'zyxkainan', businessType: 'coffeeshop' })
+  assert.deepEqual((await find('zyxkainan'))[0], { name: 'Zyxkainan Zzz', slug: cafe.tenant.slug, type: 'coffeeshop' })
 })
 
 test('coffee shop: laki, pagpipilian, recipe, edit, offline, resibo ng presyo', async () => {
