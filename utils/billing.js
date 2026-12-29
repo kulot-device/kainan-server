@@ -1,0 +1,31 @@
+import { toBusinessDate, addMonths, daysBetween } from './dates.js'
+
+/*
+| Hanggang kailan bayad ang tindahan at ilang araw pa.
+| Trial → trialEndsAt; kung hindi → subscriptionEndsAt.
+*/
+export function dueInfo (t, today = toBusinessDate()) {
+  const status = t.status || 'Active'
+  const dueDate = status === 'Trial' ? (t.trialEndsAt || t.subscriptionEndsAt || null) : (t.subscriptionEndsAt || null)
+  return {
+    status,
+    plan: t.plan || 'Basic',
+    monthlyFee: t.monthlyFee || 0,
+    trialEndsAt: t.trialEndsAt || null,
+    subscriptionEndsAt: t.subscriptionEndsAt || null,
+    dueDate,
+    daysLeft: dueDate ? daysBetween(today, dueDate) : null
+  }
+}
+
+/*
+| Bagong "bayad hanggang" kapag na-verify ang n buwang bayad.
+| Nagsisimula sa pinakahuli sa: ngayon, kasalukuyang subscription,
+| at (kung Trial) sa natitirang trial — hindi nasasayang ang araw na bayad na.
+*/
+export function extendedEnd (t, months, today = toBusinessDate()) {
+  const candidates = [today, t.subscriptionEndsAt]
+  if ((t.status || 'Active') === 'Trial') candidates.push(t.trialEndsAt)
+  const base = candidates.filter(Boolean).sort().at(-1)
+  return addMonths(base, months)
+}
