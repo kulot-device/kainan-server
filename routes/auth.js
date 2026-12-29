@@ -50,12 +50,15 @@ export async function buildSession (user, tenant) {
 
 export const publicSuperAdmin = sa => ({ _id: sa._id, name: sa.name, username: sa.username, role: 'SuperAdmin' })
 
+// Iisang mensahe sa lahat ng maling login, para hindi mahalata na may Super Admin login
+const BAD_LOGIN = 'Mali ang store code, username o password.'
+
 // Blangkong store code = Super Admin ng platform
 async function superLogin (req, res, username, password) {
   const sa = await SuperAdmin.findOne({ username }).select('+passwordHash')
   if (!sa || !sa.isActive || !(await bcrypt.compare(password, sa.passwordHash))) {
     await logActivity(req, { event: 'SA_FAILED_LOGIN', username })
-    throw new HttpError(401, 'Mali ang username o password.')
+    throw new HttpError(401, BAD_LOGIN)
   }
   sa.lastLoginAt = new Date()
   await sa.save()
@@ -70,7 +73,7 @@ router.post('/login', async (req, res) => {
   if (!username || !password) throw badRequest('Kumpletuhin ang store code, username at password.')
   if (!slug) return superLogin(req, res, username, password)
 
-  const fail = new HttpError(401, 'Mali ang store code, username o password.')
+  const fail = new HttpError(401, BAD_LOGIN)
 
   const tenant = await Tenant.findOne({ slug })
   if (!tenant || !tenant.isActive) {
@@ -96,6 +99,22 @@ router.post('/login', async (req, res) => {
   alertLogin(tenant, user)
 
   res.json({ ...(await buildSession(user, tenant)), token: signToken(user) })
+})
+
+/*
+| Mungkahing store code habang nagta-type sa login (walang login).
+| Pangalan at code lang, hindi bababa sa 3 letra at hanggang 5 resulta, para
+| hindi basta makuha ang buong listahan ng mga tindahan.
+*/
+router.get('/stores', async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 60)
+  if (q.length < 3) return res.json([])
+  const safe = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Simula ng alinmang salita
+  const slug = new RegExp(`(^|-)${safe.toLowerCase().replace(/\s+/g, '-')}`)
+  const name = new RegExp(`(^|[\\s-])${safe}`, 'i')
+  const rows = await Tenant.find({ isActive: true, $or: [{ slug }, { name }] }).select('name slug').sort({ name: 1 }).limit(5).lean()
+  res.json(rows.map(t => ({ name: t.name, slug: t.slug })))
 })
 
 router.get('/me', protect, async (req, res) => {

@@ -916,7 +916,9 @@ test('superadmin: login, tenants, suspend, Access as, limits, abiso, activity', 
   const login = (store, username, password) => api('POST', '/auth/login', { body: { store, username, password } })
 
   // Blangkong store code = Super Admin
-  assert.equal((await login('', 'platform', 'mali')).status, 401)
+  const badSuper = await login('', 'platform', 'mali')
+  assert.equal(badSuper.status, 401)
+  assert.deepEqual(badSuper.data, (await login('walang-ganito', 'platform', 'mali')).data) // walang palatandaan
   const saRes = await login('', 'platform', 'super-secret-123')
   assert.equal(saRes.status, 200)
   assert.equal(saRes.data.superAdmin.role, 'SuperAdmin')
@@ -1443,4 +1445,16 @@ test('pera ng may-ari: gastos, inilagay at kinuha sa kaha, reports', async () =>
   o = await report()
   assert.deepEqual([o.owner.out, o.owner.net, o.cash.variance], [1500, 2000, 0])
   assert.equal((await api('GET', '/cash/ledger', { token, branch })).data.changedSinceClose, false)
+})
+
+test('login: mungkahing store code', async () => {
+  const { data: reg } = await register({ businessName: "Tiya Zeny's Bulalohan", businessType: 'kainan' })
+  const find = async q => (await api('GET', `/auth/stores?q=${encodeURIComponent(q)}`)).data
+  const hit = { name: "Tiya Zeny's Bulalohan", slug: reg.tenant.slug }
+  assert.deepEqual(await find('ze'), []) // kulang sa 3 letra
+  for (const q of ['tiya z', 'ZENY', 'bulal', reg.tenant.slug]) assert.deepEqual(await find(q), [hit], q)
+  assert.deepEqual(await find('lalohan'), []) // simula lang ng salita
+  for (const q of ['...', '.*.*', '(((', '\\\\\\']) assert.deepEqual(await find(q), [], q)
+  for (let i = 0; i < 6; i++) await register({ businessName: `Zyxkainan ${i}`, businessType: 'kainan' })
+  assert.equal((await find('zyxk')).length, 5)
 })
