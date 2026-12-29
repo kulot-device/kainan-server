@@ -7,6 +7,7 @@
 */
 import 'dotenv/config'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import mongoose from 'mongoose'
@@ -19,8 +20,20 @@ fs.mkdirSync(dbPath, { recursive: true })
 
 process.env.JWT_SECRET ||= 'local-dev-secret-palitan-sa-production'
 
+const DB_PORT = 27027
+// Isang proseso lang ang pwedeng gumamit ng .data. Kung wala ito, magulong SyntaxError ang lalabas.
+const inUse = await new Promise(resolve => {
+  const s = net.connect(DB_PORT, '127.0.0.1')
+  s.once('connect', () => { s.destroy(); resolve(true) })
+  s.once('error', () => resolve(false))
+})
+if (inUse) {
+  console.error(`❌ May tumatakbo nang local server (gamit na ang port ${DB_PORT}). Isara muna iyon (Ctrl+C sa terminal nito), tapos ulitin.`)
+  process.exit(1)
+}
+
 const mongo = await MongoMemoryServer.create({
-  instance: { dbPath, storageEngine: 'wiredTiger', port: 27027 }
+  instance: { dbPath, storageEngine: 'wiredTiger', port: DB_PORT }
 })
 await mongoose.connect(mongo.getUri('kainan'))
 console.log(`✅ Embedded MongoDB (${dbPath})`)

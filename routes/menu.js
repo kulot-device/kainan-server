@@ -7,6 +7,7 @@ import Branch from '../models/Branch.js'
 import InventoryItem from '../models/InventoryItem.js'
 import { protect, requireRole, withBranch } from '../middleware/auth.js'
 import { badRequest, notFound, pick } from '../utils/http.js'
+import { importMenu } from '../utils/menuImport.js'
 
 const router = Router()
 router.use(protect)
@@ -242,6 +243,13 @@ router.delete('/add-ons/:id', OWNER, async (req, res) => {
   if (!r.deletedCount) throw notFound('Hindi nahanap ang add-on.')
   await MenuItem.updateMany({ tenant: req.tenantId }, { $pull: { addOns: req.params.id } })
   res.json({ ok: true })
+})
+
+/* ------------------------------------------------------------------ */
+/* IMPORT MULA SA EXCEL: { items, addOns, mode: update|skip, dryRun }    */
+/* ------------------------------------------------------------------ */
+router.post('/import', OWNER, async (req, res) => {
+  res.json(await importMenu(req.tenantId, req.body))
 })
 
 export default router

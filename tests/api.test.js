@@ -1146,3 +1146,88 @@ test('billing: bayad ng Owner, verify/reject/record ng SA, paalala, push alerts'
   fail = null
   setPushSender(async () => {})
 })
+
+test('menu import: dryRun, mga mali, bago, update, ulit, skip, tenant isolation', async () => {
+  const { data: own } = await register({ businessName: 'Import Menu Shop', withSampleMenu: false })
+  const { data: other } = await register({ businessName: 'Ibang Import Shop', withSampleMenu: false })
+  const token = own.token
+  const branch = own.branches[0]._id
+  const imp = body => api('POST', '/menu/import', { token, body })
+
+  // Mga mali: may row number, at walang nase-save kahit ang mga tamang row
+  const bad = {
+    items: [
+      { row: 2, category: 'Lomi', name: 'Regular Lomi', price: 75 },
+      { row: 3, category: '', name: 'Walang Category', price: 10 },
+      { row: 4, category: 'Lomi', name: 'Mali Presyo', price: 'libre' },
+      { row: 5, category: 'lomi ', name: 'REGULAR  lomi', price: 80 },
+      { row: 6, category: 'Lomi', name: 'Walang Add-on', price: 80, addOns: 'Keso' },
+      { row: 7, category: 'Lomi', name: 'Negatibo', price: -5, available: 'siguro' }
+    ]
+  }
+  let r = await imp({ ...bad, dryRun: true })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  assert.deepEqual(r.data.items, { new: 1, update: 0, same: 0, skip: 0, error: 5 })
+  assert.match(r.data.rows[3].errors[0], /row 2/)
+  assert.match(r.data.rows[4].errors[0], /keso/)
+  assert.equal(r.data.rows[5].errors.length, 2)
+  assert.equal((await imp(bad)).status, 400)
+  assert.equal((await api('GET', '/menu/items', { token })).data.length, 0)
+  assert.equal((await api('GET', '/menu/categories', { token })).data.length, 0)
+  assert.equal((await imp({})).status, 400)
+
+  // Tamang file
+  const good = {
+    addOns: [{ row: 2, name: 'Itlog', price: 15 }, { row: 3, name: 'Extra Sabaw', price: 0 }],
+    items: [
+      { row: 2, category: 'Lomi', name: 'Regular Lomi', price: '₱1,075.50', delivery: 1090, addOns: 'Itlog, extra sabaw', description: 'Mainit' },
+      { row: 3, category: 'Lomi', name: 'Special Lomi', price: 95 },
+      { row: 4, category: 'Inumin', name: 'Iced Tea', price: 30, addOns: 'Wala', trackStock: 'Oo' },
+      { row: 5, category: 'Inumin', name: 'Kape', price: 25, available: 'Hindi' }
+    ]
+  }
+  r = await imp({ ...good, dryRun: true })
+  assert.equal(r.data.items.new, 4)
+  assert.deepEqual(r.data.newCategories, ['Lomi', 'Inumin'])
+  assert.equal((await api('GET', '/menu/items', { token })).data.length, 0)
+  r = await imp(good)
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  let items = (await api('GET', '/menu/items', { token })).data
+  const by = n => items.find(i => i.name === n)
+  assert.equal(by('Regular Lomi').price, 1075.5)
+  assert.deepEqual(by('Regular Lomi').prices, { dineIn: null, takeOut: null, delivery: 1090 })
+  assert.equal(by('Regular Lomi').addOns.length, 2)
+  assert.equal(by('Special Lomi').allowAddOns, true)
+  assert.equal(by('Special Lomi').sortOrder, 1)
+  assert.equal(by('Iced Tea').allowAddOns, false)
+  assert.equal(by('Iced Tea').trackStock, true)
+  assert.equal(by('Kape').isAvailable, false)
+  const pos = (await api('GET', '/menu/pos', { token, branch })).data
+  assert.equal(pos.items.find(i => i.name === 'Regular Lomi').prices.Delivery, 1090)
+
+  // Ulitin: walang nadodoble o nagbabago
+  r = await imp(good)
+  assert.deepEqual(r.data.items, { new: 0, update: 0, same: 4, skip: 0, error: 0 })
+  assert.equal(r.data.addOns.same, 2)
+
+  // Update: nagbago ang presyo; ang blangko ay hindi gagalawin
+  const price = { items: [{ row: 2, category: 'LOMI', name: 'regular lomi', price: 80 }] }
+  r = await imp({ ...price, mode: 'skip' })
+  assert.equal(r.data.items.skip, 1)
+  r = await imp({ ...price, dryRun: true })
+  assert.match(r.data.rows[0].changes[0], /1,075\.50 → ₱80\.00/)
+  await imp(price)
+  items = (await api('GET', '/menu/items', { token })).data
+  assert.equal(items.length, 4)
+  assert.equal(by('Regular Lomi').price, 80)
+  assert.equal(by('Regular Lomi').prices.delivery, 1090)
+  assert.equal(by('Regular Lomi').addOns.length, 2)
+  assert.equal(by('Regular Lomi').description, 'Mainit')
+
+  // Hindi nakikita ng ibang tenant; Owner lang ang pwede
+  assert.equal((await api('GET', '/menu/items', { token: other.token })).data.length, 0)
+  await api('POST', '/users', { token, body: { username: 'mgr', name: 'M', role: 'Manager', password: 'secret123', branches: [branch] } })
+  const mgr = (await api('POST', '/auth/login', { body: { store: own.tenant.slug, username: 'mgr', password: 'secret123' } })).data.token
+  assert.ok(mgr)
+  assert.equal((await api('POST', '/menu/import', { token: mgr, branch, body: price })).status, 403)
+})
