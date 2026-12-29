@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import mongoose from 'mongoose'
 import { createApp } from './app.js'
+import { startUsageFlush } from './utils/usage.js'
 
 if (!process.env.JWT_SECRET) {
   console.error('❌ Walang JWT_SECRET sa .env. Kopyahin ang .env.example papuntang .env.')
@@ -17,6 +18,8 @@ try {
   console.error('❌ Hindi maka-connect sa MongoDB:', err.message)
   process.exit(1)
 }
+
+if (process.env.RENDER || process.env.NODE_ENV === 'production') startUsageFlush()
 
 createApp().listen(PORT, () => {
   console.log(`🍽️  Kainan API running on http://localhost:${PORT}`)

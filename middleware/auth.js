@@ -4,6 +4,7 @@ import User from '../models/User.js'
 import Tenant, { canLogin } from '../models/Tenant.js'
 import SuperAdmin from '../models/SuperAdmin.js'
 import Branch from '../models/Branch.js'
+import { touchOnline } from '../utils/online.js'
 import { HttpError, forbidden } from '../utils/http.js'
 
 export const IMPERSONATION_SECONDS = 60 * 60
@@ -80,6 +81,8 @@ export async function protect (req, res, next) {
   }
   // Agad na epekto ang suspend (pero tuloy ang Access as ng Super Admin)
   if (!canLogin(tenant) && !payload.imp) throw new HttpError(401, SUSPENDED_MESSAGE)
+
+  if (!payload.imp) touchOnline(user)
 
   req.user = user
   req.impersonatedBy = payload.imp || null

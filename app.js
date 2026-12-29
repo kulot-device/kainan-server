@@ -19,11 +19,14 @@ import onboardingRoutes from './routes/onboarding.js'
 import superadminRoutes from './routes/superadmin.js'
 import noticeRoutes from './routes/notices.js'
 import billingRoutes from './routes/billing.js'
+import { usageMeter } from './utils/usage.js'
 import { friendlyValidation } from './utils/validation.js'
 import { employeesRouter, attendanceRouter } from './routes/employees.js'
 
 export function createApp () {
   const app = express()
+
+  app.use(usageMeter)
 
   const origins = (process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean)
   app.use(cors(origins.length ? { origin: origins } : {}))

@@ -983,6 +983,31 @@ test('superadmin: login, tenants, suspend, Access as, limits, abiso, activity', 
   assert.ok(sec.data.failedBursts.some(b => b.username === 'owner' && b.attempts >= 3 && b.tenant === 'SA Kainan'))
   assert.ok(sec.data.superAdminActions.length > 0)
 
+  // Online: tindahan lang ang binibilang, hindi ang Access as
+  assert.equal((await api('GET', '/superadmin/online', { token: oTok2 })).status, 403)
+  const online = (await api('GET', '/superadmin/online', { token: sa })).data
+  assert.deepEqual(online[tid].map(u => [u.username, u.role]), [['owner', 'Owner']])
+  const { onlineByTenant } = await import('../utils/online.js')
+  assert.deepEqual(onlineByTenant(Date.now() + 10 * 60000), {})
+  await api('GET', '/auth/me', { token: iTok })
+  assert.equal((await api('GET', '/superadmin/online', { token: sa })).data[tid], undefined)
+
+  // Mabilis na Access as sa listahan
+  row = (await api('GET', '/superadmin/tenants', { token: sa })).data.rows.find(r => r._id === tid)
+  assert.equal(row.owner._id, ownerId)
+  assert.equal(row.cashier.username, 'kahera')
+
+  // Usage: kasama ang hindi pa naisusulat, at hindi nadodoble pagkatapos isulat
+  assert.equal((await api('GET', '/superadmin/usage', { token: oTok2 })).status, 403)
+  const { flushUsage } = await import('../utils/usage.js')
+  const u1 = (await api('GET', '/superadmin/usage', { token: sa })).data
+  assert.ok(u1.mongo.objects > 0 && u1.server.rssMb > 0 && u1.traffic.today.requests > 10)
+  assert.ok(u1.perTenant.some(t => t._id === tid && t.users === 2 && t.branches === 1))
+  await flushUsage()
+  const u2 = (await api('GET', '/superadmin/usage', { token: sa })).data
+  assert.ok(u2.traffic.today.requests >= u1.traffic.today.requests && u2.traffic.today.requests <= u1.traffic.today.requests + 3)
+  assert.ok(u2.traffic.month.requests >= u2.traffic.today.requests)
+
   // Bagong tenant mula sa Super Admin
   r = await api('POST', '/superadmin/tenants', { token: sa, body: { businessName: 'Gawa ng Admin', username: 'boss', password: 'secret123', status: 'Active' } })
   assert.equal(r.status, 201)

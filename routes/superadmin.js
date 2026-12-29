@@ -15,6 +15,8 @@ import { HttpError, badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
 import billingRoutes from './superadminBilling.js'
 import pushRoutes from './superadminPush.js'
+import usageRoutes from './superadminUsage.js'
+import { onlineByTenant } from '../utils/online.js'
 
 /*
 |--------------------------------------------------------------------------
@@ -50,6 +52,10 @@ router.get('/me', (req, res) => res.json({ superAdmin: publicSuperAdmin(req.supe
 
 router.use('/billing', billingRoutes)
 router.use('/push', pushRoutes)
+router.use('/usage', usageRoutes)
+
+// GET /online → { [tenantId]: [{ username, role, lastSeen }] }
+router.get('/online', (req, res) => res.json(onlineByTenant()))
 
 // ===== Tenants =====
 
@@ -76,7 +82,8 @@ router.get('/tenants', async (req, res) => {
           _id: '$tenant',
           n: { $sum: { $cond: ['$isActive', 1, 0] } },
           lastLoginAt: { $max: '$lastLoginAt' },
-          owners: { $push: { $cond: [{ $and: [{ $eq: ['$role', 'Owner'] }, '$isActive'] }, { name: '$name', username: '$username' }, '$$REMOVE'] } }
+          owners: { $push: { $cond: [{ $and: [{ $eq: ['$role', 'Owner'] }, '$isActive'] }, { _id: '$_id', name: '$name', username: '$username', role: '$role' }, '$$REMOVE'] } },
+          cashiers: { $push: { $cond: [{ $and: [{ $eq: ['$role', 'Cashier'] }, '$isActive'] }, { _id: '$_id', username: '$username', role: '$role' }, '$$REMOVE'] } }
         }
       }
     ]),
@@ -122,6 +129,7 @@ router.get('/tenants', async (req, res) => {
       themeColor: t.themeColor,
       createdAt: t.createdAt,
       owner: U.get(k)?.owners?.[0] || null,
+      cashier: U.get(k)?.cashiers?.[0] || null,
       users: U.get(k)?.n || 0,
       branches: B.get(k)?.n || 0,
       orders30: S.get(k)?.orders || 0,
