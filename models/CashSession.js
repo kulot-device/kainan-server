@@ -15,6 +15,18 @@ const cashSessionSchema = new mongoose.Schema(
 
     status: { type: String, enum: ['Open', 'Closed'], default: 'Open' },
 
+    // Mga bilang habang bukas (hal. tanghali, palitan ng cashier); hindi nabubura
+    counts: [{
+      _id: false,
+      countedCash: Number,
+      denominations: { type: [{ _id: false, value: Number, count: Number }], default: undefined },
+      expectedCash: Number,
+      variance: Number,
+      remarks: { type: String, default: '' },
+      countedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      countedAt: Date
+    }],
+
     closing: {
       countedCash: { type: Number, default: null, min: 0 },
       // hal. [{ value: 1000, count: 2 }, { value: 20, count: 10 }]

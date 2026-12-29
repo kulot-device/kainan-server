@@ -570,14 +570,43 @@ test('cash ledger: open, sales, refund, gastos, cash in/out, exchange, close, bl
   assert.equal(blind.data.blind, true)
   assert.equal(blind.data.summary.expected, undefined)
 
+  // Bilang nang hindi nagsasara
+  const count = (t, body) => api('POST', '/cash/count', { token: t, branch, body })
+  const b1 = await count(cTok, { countedCash: 1400 })
+  assert.equal(b1.status, 201)
+  assert.deepEqual(b1.data, { countedCash: 1400 }) // blind: walang resulta
+  const bl = (await api('GET', '/cash/ledger', { token: cTok, branch })).data.session.counts[0]
+  assert.equal(bl.countedCash, 1400)
+  assert.equal(bl.expectedCash ?? bl.variance, undefined)
+  const bo = await api('PUT', '/cash/opening', { token: cTok, branch, body: { openingCash: 1000 } })
+  assert.equal(bo.data.counts[0].variance, undefined)
+  const noNote = await count(token, { countedCash: 1400 })
+  assert.equal(noNote.status, 400)
+  assert.match(noNote.data.message, /Kulang ng ₱30/)
+  assert.equal((await count(token, { countedCash: -5 })).status, 400)
+  assert.equal((await count(token, {})).status, 400)
+  assert.equal((await count(token, { denominations: { 1000: 1, 200: 2, 20: 1, 10: 1 } })).data.variance, 0)
+  const cs = (await api('GET', '/cash/ledger', { token, branch })).data.session
+  assert.equal(cs.status, 'Open')
+  assert.deepEqual(cs.counts.map(c => [c.countedCash, c.variance]), [[1400, -30], [1430, 0]])
+  assert.ok(cs.counts[0].countedBy.username)
+  assert.equal((await api('POST', '/cash/close', { token, branch, body: { countedCash: 1400 } })).status, 400)
+
   // Pagsasara kada denomination: kulang ng 20
   const counted = expected - 20 // 1430
   const close = await api('POST', '/cash/close', {
-    token: cTok, branch, body: { denominations: { 1000: 1, 200: 2, 10: 1 }, remarks: 'kulang' }
+    token: cTok, branch, body: { denominations: { 1000: 1, 200: 2, 10: 1 } }
   })
   assert.equal(close.status, 200, JSON.stringify(close.data))
   assert.equal(close.data.closing.countedCash, counted)
   assert.equal(close.data.closing.variance, -20)
+
+  // Blind: pagkasara ang paliwanag, isang beses lang
+  const note = remarks => api('POST', '/cash/closing-note', { token: cTok, branch, body: { remarks } })
+  assert.equal((await note('')).status, 400)
+  assert.equal((await note('Mali ang sukli')).status, 200)
+  assert.equal((await note('Iba na')).status, 409)
+  assert.equal((await count(cTok, { countedCash: 1 })).status, 409)
 
   // Sarado: bawal ang galaw; Cashier makikita na ang resulta
   assert.equal((await api('POST', '/cash/movements', { token: cTok, branch, body: { type: 'Cash In', amount: 5, reason: 'test test' } })).status, 400)

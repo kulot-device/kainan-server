@@ -18,6 +18,7 @@ const ADMIN = requireRole('Owner', 'Manager')
 const isAdmin = req => ['Owner', 'Manager'].includes(req.user.role)
 
 export const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.25]
+const MAX_COUNTS = 50 // kada araw
 
 // Cashier: ngayong araw lang. Admin: kahit anong petsa.
 function resolveDate (req, raw) {
@@ -47,7 +48,7 @@ const money = v => {
 export async function computeLedger ({ tenant, branch, date }) {
   const [session, paymentRows, voided, expenses, movements, refundRows] = await Promise.all([
     CashSession.findOne({ tenant, branch, businessDate: date })
-      .populate('openedBy', 'name username').populate('closing.closedBy', 'name username').lean(),
+      .populate('openedBy', 'name username').populate('closing.closedBy', 'name username').populate('counts.countedBy', 'name username').lean(),
     Order.aggregate([
       { $match: { tenant, branch, 'payments.businessDate': date } },
       { $unwind: '$payments' },
@@ -207,10 +208,9 @@ router.get('/ledger', CASH_ROLES, withBranch(), async (req, res) => {
     ledger.currentVariance = round2(c.countedCash - ledger.summary.expected)
   }
 
-  // Blind count: hindi makikita ng Cashier ang inaasahan hangga't hindi sarado
-  const blind = req.user.role === 'Cashier' && req.settings.blindCashCount && ledger.session?.status !== 'Closed'
-  if (blind) {
+  if (isBlind(req, ledger.session)) {
     ledger.blind = true
+    if (ledger.session) ledger.session.counts = hideResult(ledger.session.counts)
     ledger.summary = { opening: ledger.summary.opening }
     ledger.wallets = []
     ledger.timeline = ledger.timeline.filter(t => t.movementId)
@@ -268,7 +268,7 @@ router.put('/opening', CASH_ROLES, withBranch(), async (req, res) => {
   s.openingCash = openingCash
   if (req.body?.remarks !== undefined) s.remarks = String(req.body.remarks).slice(0, 200)
   await s.save()
-  res.json(s)
+  res.json({ ...s.toObject(), ...(isBlind(req, s) && { counts: hideResult(s.counts) }) })
 })
 
 /* ------------------------------------------------------------------ */
@@ -374,14 +374,13 @@ router.delete('/movements/:id', ADMIN, withBranch(), async (req, res) => {
 /* CLOSE / REOPEN                                                       */
 /* ------------------------------------------------------------------ */
 
-router.post('/close', CASH_ROLES, withBranch(), async (req, res) => {
-  const b = req.body || {}
-  const date = resolveDate(req, b.date)
-  const s = await CashSession.findOne({ tenant: req.tenantId, branch: req.branchId, businessDate: date })
-  if (!s) throw badRequest('Hindi pa nabubuksan ang kaha para sa araw na ito.')
-  if (s.status === 'Closed') throw new HttpError(409, 'Sarado na ang kaha.')
+// Blind count: hindi makikita ng Cashier ang inaasahan hangga't hindi sarado
+const isBlind = (req, session) => req.user.role === 'Cashier' && req.settings.blindCashCount && session?.status !== 'Closed'
 
-  // Bilang: kada denomination o diretsong total
+const hideResult = counts => (counts || []).map(({ countedCash, denominations, remarks, countedBy, countedAt }) => ({ countedCash, denominations, remarks, countedBy, countedAt }))
+
+// Bilang ng pera: kada denomination o diretsong total
+function readCount (b) {
   let denominations
   let counted
   if (b.denominations && typeof b.denominations === 'object') {
@@ -400,17 +399,74 @@ router.post('/close', CASH_ROLES, withBranch(), async (req, res) => {
     counted = round2(b.countedCash)
   }
   if (!(counted >= 0)) throw badRequest('Ilagay ang nabilang na pera.')
+  return { countedCash: counted, denominations }
+}
 
+const noteOf = b => String(b.remarks || '').trim().slice(0, 300)
+const hasNote = v => String(v || '').trim().length >= 3
+
+// Kailangan ng paliwanag kapag hindi tugma. Hindi ito hinihingi sa blind count dahil malalaman ang resulta.
+function assertExplained (req, session, variance, remarks) {
+  if (!variance || hasNote(remarks) || isBlind(req, session)) return
+  throw badRequest(`${variance < 0 ? 'Kulang' : 'Sobra'} ng ₱${Math.abs(variance).toLocaleString('en-PH')}. Ilagay ang paliwanag.`)
+}
+
+// Bilang nang hindi nagsasara (ngayong araw lang)
+router.post('/count', CASH_ROLES, withBranch(), async (req, res) => {
+  const b = req.body || {}
+  const date = toBusinessDate()
+  const key = { tenant: req.tenantId, branch: req.branchId, businessDate: date }
+  const s = await CashSession.findOne(key).lean()
+  if (!s) throw badRequest('Hindi pa nabubuksan ang kaha para sa araw na ito.')
+  if (s.status === 'Closed') throw new HttpError(409, 'Sarado na ang kaha.')
+
+  const { countedCash, denominations } = readCount(b)
   const { summary } = await computeLedger({ tenant: req.tenantId, branch: req.branchId, date })
+  const variance = round2(countedCash - summary.expected)
+  const remarks = noteOf(b)
+  assertExplained(req, s, variance, remarks)
+  const saved = await CashSession.updateOne(
+    { ...key, status: 'Open', [`counts.${MAX_COUNTS - 1}`]: { $exists: false } },
+    { $push: { counts: { countedCash, denominations, expectedCash: summary.expected, variance, remarks, countedBy: req.user._id, countedAt: new Date() } } }
+  )
+  if (!saved.modifiedCount) throw new HttpError(409, `Hindi na-save. Sarado na ang kaha o umabot na sa ${MAX_COUNTS} ang bilang ngayong araw.`)
+  res.status(201).json(isBlind(req, s) ? { countedCash } : { countedCash, expectedCash: summary.expected, variance })
+})
+
+// Paliwanag pagkatapos isara (blind count: noon lang nakita ang resulta). Isang beses lang.
+router.post('/closing-note', CASH_ROLES, withBranch(), async (req, res) => {
+  const date = resolveDate(req, req.body?.date)
+  const remarks = noteOf(req.body || {})
+  if (!hasNote(remarks)) throw badRequest('Ilagay ang paliwanag.')
+  const s = await CashSession.findOne({ tenant: req.tenantId, branch: req.branchId, businessDate: date })
+  if (s?.status !== 'Closed') throw badRequest('Hindi pa sarado ang kaha.')
+  if (hasNote(s.closing.remarks)) throw new HttpError(409, 'May paliwanag na ang pagsasarang ito.')
+  s.closing.remarks = remarks
+  await s.save()
+  res.json({ ok: true })
+})
+
+router.post('/close', CASH_ROLES, withBranch(), async (req, res) => {
+  const b = req.body || {}
+  const date = resolveDate(req, b.date)
+  const s = await CashSession.findOne({ tenant: req.tenantId, branch: req.branchId, businessDate: date })
+  if (!s) throw badRequest('Hindi pa nabubuksan ang kaha para sa araw na ito.')
+  if (s.status === 'Closed') throw new HttpError(409, 'Sarado na ang kaha.')
+
+  const { countedCash, denominations } = readCount(b)
+  const { summary } = await computeLedger({ tenant: req.tenantId, branch: req.branchId, date })
+  const variance = round2(countedCash - summary.expected)
+  const remarks = noteOf(b)
+  assertExplained(req, s, variance, remarks)
   s.status = 'Closed'
   s.closing = {
-    countedCash: counted,
+    countedCash,
     denominations,
     expectedCash: summary.expected,
-    variance: round2(counted - summary.expected),
+    variance,
     closedBy: req.user._id,
     closedAt: new Date(),
-    remarks: String(b.remarks || '').slice(0, 300)
+    remarks
   }
   await s.save()
   res.json(s)
