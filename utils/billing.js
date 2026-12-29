@@ -11,6 +11,9 @@ export function dueInfo (t, today = toBusinessDate()) {
     status,
     plan: t.plan || 'Basic',
     monthlyFee: t.monthlyFee || 0,
+    // Mga dagdag na branch at negosyo
+    extraFee: t.extraFee || 0,
+    totalFee: Math.round(((t.monthlyFee || 0) + (t.extraFee || 0)) * 100) / 100,
     trialEndsAt: t.trialEndsAt || null,
     subscriptionEndsAt: t.subscriptionEndsAt || null,
     dueDate,

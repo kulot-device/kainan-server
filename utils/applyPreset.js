@@ -9,18 +9,19 @@ import { getPreset, PRESET_INVENTORY, DEFAULT_BUSINESS_TYPE } from '../presets/i
 | para sa isang tenant. Hindi nito binubura ang existing data;
 | nilalaktawan ang categories/add-ons na may kaparehong pangalan.
 */
-export async function applyPresetMenu (tenantId, businessType, { session } = {}) {
+export async function applyPresetMenu (tenantId, businessType, { session, business = null } = {}) {
+  const scope = { tenant: tenantId, business }
   const preset = getPreset(businessType)
   const invPreset = PRESET_INVENTORY[businessType] || PRESET_INVENTORY[DEFAULT_BUSINESS_TYPE]
   const opts = session ? { session } : {}
 
   // 1. Inventory items (laktawan ang may kaparehong pangalan)
-  const existingInv = await InventoryItem.find({ tenant: tenantId }, null, opts)
+  const existingInv = await InventoryItem.find(scope, null, opts)
   const invByName = new Map(existingInv.map(i => [i.name.toLowerCase(), i]))
   let invCount = 0
   for (const it of invPreset.items) {
     if (invByName.has(it.name.toLowerCase())) continue
-    const [doc] = await InventoryItem.create([{ tenant: tenantId, ...it }], opts)
+    const [doc] = await InventoryItem.create([{ ...scope, ...it }], opts)
     invByName.set(it.name.toLowerCase(), doc)
     invCount++
   }
@@ -28,19 +29,19 @@ export async function applyPresetMenu (tenantId, businessType, { session } = {})
     .map(([name, quantity]) => ({ item: invByName.get(name.toLowerCase())?._id, quantity }))
     .filter(r => r.item)
 
-  const existingAddOns = await AddOn.find({ tenant: tenantId }, null, opts)
+  const existingAddOns = await AddOn.find(scope, null, opts)
   const addOnByName = new Map(existingAddOns.map(a => [a.name.toLowerCase(), a]))
 
   let sort = existingAddOns.length
   for (const a of preset.addOns) {
     if (addOnByName.has(a.name.toLowerCase())) continue
     const [doc] = await AddOn.create([{
-      tenant: tenantId, ...a, sortOrder: sort++, recipe: toRecipe(invPreset.addOnRecipes[a.name])
+      ...scope, ...a, sortOrder: sort++, recipe: toRecipe(invPreset.addOnRecipes[a.name])
     }], opts)
     addOnByName.set(a.name.toLowerCase(), doc)
   }
 
-  const existingCats = await Category.find({ tenant: tenantId }, null, opts)
+  const existingCats = await Category.find(scope, null, opts)
   const catNames = new Set(existingCats.map(c => c.name.toLowerCase()))
 
   let catSort = existingCats.length
@@ -48,11 +49,11 @@ export async function applyPresetMenu (tenantId, businessType, { session } = {})
   for (const c of preset.categories) {
     if (catNames.has(c.name.toLowerCase())) continue
     const [cat] = await Category.create(
-      [{ tenant: tenantId, name: c.name, icon: c.icon || '', sortOrder: catSort++ }],
+      [{ ...scope, name: c.name, icon: c.icon || '', sortOrder: catSort++ }],
       opts
     )
     const items = c.items.map((item, i) => ({
-      tenant: tenantId,
+      ...scope,
       category: cat._id,
       name: item.name,
       price: item.price,

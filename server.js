@@ -2,6 +2,7 @@ import 'dotenv/config'
 import mongoose from 'mongoose'
 import { createApp } from './app.js'
 import { startUsageFlush } from './utils/usage.js'
+import { upgradeIndexes } from './utils/indexes.js'
 
 if (!process.env.JWT_SECRET) {
   console.error('❌ Walang JWT_SECRET sa .env. Kopyahin ang .env.example papuntang .env.')
@@ -18,6 +19,8 @@ try {
   console.error('❌ Hindi maka-connect sa MongoDB:', err.message)
   process.exit(1)
 }
+
+await upgradeIndexes()
 
 if (process.env.RENDER || process.env.NODE_ENV === 'production') startUsageFlush()
 

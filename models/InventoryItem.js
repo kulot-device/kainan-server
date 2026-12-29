@@ -1,5 +1,5 @@
 import mongoose from 'mongoose'
-import { tenantScoped } from './plugins.js'
+import { businessScoped, tenantScoped } from './plugins.js'
 
 /*
 | Master list ng sangkap / gamit (pang-lahat ng branch).
@@ -23,6 +23,7 @@ const inventoryItemSchema = new mongoose.Schema(
 )
 
 inventoryItemSchema.plugin(tenantScoped)
-inventoryItemSchema.index({ tenant: 1, name: 1 }, { unique: true })
+inventoryItemSchema.plugin(businessScoped)
+inventoryItemSchema.index({ tenant: 1, business: 1, name: 1 }, { unique: true })
 
 export default mongoose.model('InventoryItem', inventoryItemSchema)

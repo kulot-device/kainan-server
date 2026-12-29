@@ -8,6 +8,7 @@ import InventoryTransaction from '../models/InventoryTransaction.js'
 import HistoricalDay from '../models/HistoricalDay.js'
 import { protect, requireRole } from '../middleware/auth.js'
 import { badRequest, notFound, pick } from '../utils/http.js'
+import { syncExtraFee } from '../utils/expansion.js'
 
 const router = Router()
 router.use(protect)
@@ -21,22 +22,9 @@ router.get('/', async (req, res) => {
   res.json(await Branch.find(filter).sort({ createdAt: 1 }))
 })
 
-router.post('/', requireRole('Owner'), async (req, res) => {
-  const data = pick(req.body, FIELDS)
-  if (!String(data.name || '').trim()) throw badRequest('Ilagay ang pangalan ng branch.')
-  const limit = req.tenant.limits?.branches || 0
-  if (limit && await Branch.countDocuments({ tenant: req.tenantId, isActive: true }) >= limit) {
-    throw badRequest(`Hanggang ${limit} branch lang ang plan ninyo. Makipag-ugnayan sa admin para dagdagan.`)
-  }
-  if (data.tableCount === undefined) {
-    data.tableCount = req.tenant.settings.useTables ? 10 : 0
-  }
-  try {
-    res.status(201).json(await Branch.create({ ...data, tenant: req.tenantId }))
-  } catch (e) {
-    if (e.code === 11000) throw badRequest('May branch na ganyan ang pangalan.')
-    throw e
-  }
+// May bayad ang dagdag na branch, kaya dumadaan sa approval (routes/expansions.js)
+router.post('/', requireRole('Owner'), () => {
+  throw badRequest('Kailangan ng approval ng admin ang bagong branch. I-refresh ang app at gamitin ang Humiling ng Branch.')
 })
 
 router.put('/:id', requireRole('Owner'), async (req, res) => {
@@ -47,6 +35,9 @@ router.put('/:id', requireRole('Owner'), async (req, res) => {
   if (data.isActive === false && branch.isActive) {
     const active = await Branch.countDocuments({ tenant: req.tenantId, isActive: true })
     if (active <= 1) throw badRequest('Kailangang may kahit isang aktibong branch.')
+  }
+  if (data.isActive && !branch.isActive && branch.extraFee > 0) {
+    throw badRequest('May dagdag na bayad ang branch na ito. Humiling na buksan ulit para ma-approve ng admin.')
   }
   const limit = req.tenant.limits?.branches || 0
   if (data.isActive && !branch.isActive && limit &&
@@ -60,6 +51,7 @@ router.put('/:id', requireRole('Owner'), async (req, res) => {
     if (e.code === 11000) throw badRequest('May branch na ganyan ang pangalan.')
     throw e
   }
+  await syncExtraFee(req.tenantId)
   res.json(branch)
 })
 
@@ -74,9 +66,10 @@ router.delete('/:id', requireRole('Owner'), async (req, res) => {
   for (const [Model, what] of checks) {
     if (await Model.exists(q)) throw badRequest(`May ${what} na ang branch na ito. I-deactivate na lang sa halip na burahin.`)
   }
-  const count = await Branch.countDocuments({ tenant: req.tenantId })
-  if (count <= 1) throw badRequest('Hindi pwedeng burahin ang nag-iisang branch.')
+  const count = await Branch.countDocuments({ tenant: req.tenantId, business: branch.business })
+  if (count <= 1) throw badRequest('Hindi pwedeng burahin ang nag-iisang branch ng negosyo.')
   await branch.deleteOne()
+  await syncExtraFee(req.tenantId)
   res.json({ ok: true })
 })
 

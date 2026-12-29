@@ -1,5 +1,5 @@
 import mongoose from 'mongoose'
-import { tenantScoped } from './plugins.js'
+import { businessScoped, tenantScoped } from './plugins.js'
 import { recipeLineSchema } from './MenuItem.js'
 
 const addOnSchema = new mongoose.Schema(
@@ -14,6 +14,7 @@ const addOnSchema = new mongoose.Schema(
 )
 
 addOnSchema.plugin(tenantScoped)
-addOnSchema.index({ tenant: 1, name: 1 }, { unique: true })
+addOnSchema.plugin(businessScoped)
+addOnSchema.index({ tenant: 1, business: 1, name: 1 }, { unique: true })
 
 export default mongoose.model('AddOn', addOnSchema)

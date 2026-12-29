@@ -91,7 +91,7 @@ router.post('/import', withBranch(), async (req, res) => {
   // Pagsamahin ang parehong petsa (hal. galing sa magkaibang file)
   const byDate = new Map()
   for (const raw of rawDays) {
-    const d = cleanDay(raw, req.tenant.settings.orderTypes)
+    const d = cleanDay(raw, req.settings.orderTypes)
     const prev = byDate.get(d.date)
     if (!prev) { byDate.set(d.date, d); continue }
     for (const s of d.sections) {

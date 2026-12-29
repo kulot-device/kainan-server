@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import mongoose from 'mongoose'
 import { MongoMemoryServer } from 'mongodb-memory-server'
 import { createApp } from '../app.js'
+import { upgradeIndexes } from '../utils/indexes.js'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const dbPath = path.join(root, '.data')
@@ -36,6 +37,7 @@ const mongo = await MongoMemoryServer.create({
   instance: { dbPath, storageEngine: 'wiredTiger', port: DB_PORT }
 })
 await mongoose.connect(mongo.getUri('kainan'))
+await upgradeIndexes()
 console.log(`✅ Embedded MongoDB (${dbPath})`)
 
 const PORT = process.env.PORT || 5000

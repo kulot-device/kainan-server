@@ -5,12 +5,15 @@ import MenuItem from '../models/MenuItem.js'
 import AddOn from '../models/AddOn.js'
 import Branch from '../models/Branch.js'
 import InventoryItem from '../models/InventoryItem.js'
-import { protect, requireRole, withBranch } from '../middleware/auth.js'
+import { knownShop, protect, requireRole, withBranch } from '../middleware/auth.js'
 import { badRequest, notFound, pick } from '../utils/http.js'
 import { importMenu } from '../utils/menuImport.js'
 
 const router = Router()
-router.use(protect)
+router.use(protect, knownShop)
+
+// Hiwalay ang menu ng bawat negosyo
+const scope = req => ({ tenant: req.tenantId, business: req.businessId })
 
 const ADMIN = requireRole('Owner', 'Manager')
 const OWNER = requireRole('Owner')
@@ -25,13 +28,13 @@ const dup = (e, msg) => {
 /* ------------------------------------------------------------------ */
 router.get('/pos', withBranch(), async (req, res) => {
   const [categories, items, addOns] = await Promise.all([
-    Category.find({ tenant: req.tenantId, isActive: true }).sort({ sortOrder: 1, name: 1 }).lean(),
-    MenuItem.find({ tenant: req.tenantId }).sort({ sortOrder: 1, name: 1 }),
-    AddOn.find({ tenant: req.tenantId, isAvailable: true }).sort({ sortOrder: 1, name: 1 }).lean()
+    Category.find({ ...scope(req), isActive: true }).sort({ sortOrder: 1, name: 1 }).lean(),
+    MenuItem.find({ ...scope(req) }).sort({ sortOrder: 1, name: 1 }),
+    AddOn.find({ ...scope(req), isAvailable: true }).sort({ sortOrder: 1, name: 1 }).lean()
   ])
 
   const activeCats = new Set(categories.map(c => String(c._id)))
-  const orderTypes = req.tenant.settings.orderTypes
+  const orderTypes = req.settings.orderTypes
 
   res.json({
     categories,
@@ -58,27 +61,27 @@ router.get('/pos', withBranch(), async (req, res) => {
 /* CATEGORIES                                                          */
 /* ------------------------------------------------------------------ */
 router.get('/categories', async (req, res) => {
-  res.json(await Category.find({ tenant: req.tenantId }).sort({ sortOrder: 1, name: 1 }))
+  res.json(await Category.find({ ...scope(req) }).sort({ sortOrder: 1, name: 1 }))
 })
 
 router.post('/categories', OWNER, async (req, res) => {
   const data = pick(req.body, ['name', 'icon', 'isActive'])
   if (!String(data.name || '').trim()) throw badRequest('Ilagay ang pangalan ng category.')
-  const count = await Category.countDocuments({ tenant: req.tenantId })
+  const count = await Category.countDocuments({ ...scope(req) })
   try {
-    res.status(201).json(await Category.create({ ...data, sortOrder: count, tenant: req.tenantId }))
+    res.status(201).json(await Category.create({ ...data, sortOrder: count, ...scope(req) }))
   } catch (e) { dup(e, 'May category na ganyan ang pangalan.') }
 })
 
 router.put('/categories/reorder', OWNER, async (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(mongoose.isValidObjectId) : []
   await Promise.all(ids.map((id, i) =>
-    Category.updateOne({ _id: id, tenant: req.tenantId }, { sortOrder: i })))
+    Category.updateOne({ _id: id, ...scope(req) }, { sortOrder: i })))
   res.json({ ok: true })
 })
 
 router.put('/categories/:id', OWNER, async (req, res) => {
-  const cat = await Category.findOne({ _id: req.params.id, tenant: req.tenantId })
+  const cat = await Category.findOne({ _id: req.params.id, ...scope(req) })
   if (!cat) throw notFound('Hindi nahanap ang category.')
   Object.assign(cat, pick(req.body, ['name', 'icon', 'isActive', 'sortOrder']))
   try { await cat.save() } catch (e) { dup(e, 'May category na ganyan ang pangalan.') }
@@ -86,9 +89,9 @@ router.put('/categories/:id', OWNER, async (req, res) => {
 })
 
 router.delete('/categories/:id', OWNER, async (req, res) => {
-  const cat = await Category.findOne({ _id: req.params.id, tenant: req.tenantId })
+  const cat = await Category.findOne({ _id: req.params.id, ...scope(req) })
   if (!cat) throw notFound('Hindi nahanap ang category.')
-  if (await MenuItem.exists({ tenant: req.tenantId, category: cat._id })) {
+  if (await MenuItem.exists({ ...scope(req), category: cat._id })) {
     throw badRequest('May menu items pa sa category na ito. Ilipat o burahin muna sila.')
   }
   await cat.deleteOne()
@@ -103,12 +106,12 @@ const ITEM_FIELDS = ['name', 'description', 'category', 'price', 'prices', 'allo
 /*
 | Linisin ang recipe: dapat galing sa parehong tenant ang mga sangkap.
 */
-export async function cleanRecipe (tenantId, recipe) {
+export async function cleanRecipe (scope, recipe) {
   const list = (Array.isArray(recipe) ? recipe : [])
     .filter(r => r && mongoose.isValidObjectId(r.item) && Number(r.quantity) > 0)
   const ids = [...new Set(list.map(r => String(r.item)))]
   if (ids.length > 30) throw badRequest('Masyadong maraming sangkap sa recipe.')
-  const rows = await InventoryItem.find({ tenant: tenantId, _id: { $in: ids } }).select('_id').lean()
+  const rows = await InventoryItem.find({ ...scope, _id: { $in: ids } }).select('_id').lean()
   const ok = new Set(rows.map(r => String(r._id)))
   const merged = new Map()
   for (const r of list) {
@@ -121,15 +124,15 @@ export async function cleanRecipe (tenantId, recipe) {
 async function cleanItemData (req, data) {
   if (data.category !== undefined) {
     const ok = mongoose.isValidObjectId(data.category) &&
-      await Category.exists({ _id: data.category, tenant: req.tenantId })
+      await Category.exists({ _id: data.category, ...scope(req) })
     if (!ok) throw badRequest('Invalid na category.')
   }
   if (data.addOns !== undefined) {
     const ids = (Array.isArray(data.addOns) ? data.addOns : []).filter(mongoose.isValidObjectId)
-    const rows = await AddOn.find({ tenant: req.tenantId, _id: { $in: ids } }).select('_id').lean()
+    const rows = await AddOn.find({ ...scope(req), _id: { $in: ids } }).select('_id').lean()
     data.addOns = rows.map(r => r._id)
   }
-  if (data.recipe !== undefined) data.recipe = await cleanRecipe(req.tenantId, data.recipe)
+  if (data.recipe !== undefined) data.recipe = await cleanRecipe(scope(req), data.recipe)
   if (data.prices !== undefined) {
     const p = data.prices || {}
     const norm = v => (v === '' || v === null || v === undefined ? null : Number(v))
@@ -139,7 +142,7 @@ async function cleanItemData (req, data) {
 }
 
 router.get('/items', async (req, res) => {
-  res.json(await MenuItem.find({ tenant: req.tenantId }).sort({ sortOrder: 1, name: 1 }))
+  res.json(await MenuItem.find({ ...scope(req) }).sort({ sortOrder: 1, name: 1 }))
 })
 
 router.post('/items', OWNER, async (req, res) => {
@@ -148,13 +151,13 @@ router.post('/items', OWNER, async (req, res) => {
   if (!data.category) throw badRequest('Pumili ng category.')
   if (!(Number(data.price) >= 0)) throw badRequest('Invalid na presyo.')
   if (data.sortOrder === undefined) {
-    data.sortOrder = await MenuItem.countDocuments({ tenant: req.tenantId, category: data.category })
+    data.sortOrder = await MenuItem.countDocuments({ ...scope(req), category: data.category })
   }
-  res.status(201).json(await MenuItem.create({ ...data, tenant: req.tenantId }))
+  res.status(201).json(await MenuItem.create({ ...data, ...scope(req) }))
 })
 
 router.put('/items/:id', OWNER, async (req, res) => {
-  const item = await MenuItem.findOne({ _id: req.params.id, tenant: req.tenantId })
+  const item = await MenuItem.findOne({ _id: req.params.id, ...scope(req) })
   if (!item) throw notFound('Hindi nahanap ang item.')
   Object.assign(item, await cleanItemData(req, pick(req.body, ITEM_FIELDS)))
   await item.save()
@@ -162,7 +165,7 @@ router.put('/items/:id', OWNER, async (req, res) => {
 })
 
 router.delete('/items/:id', OWNER, async (req, res) => {
-  const r = await MenuItem.deleteOne({ _id: req.params.id, tenant: req.tenantId })
+  const r = await MenuItem.deleteOne({ _id: req.params.id, ...scope(req) })
   if (!r.deletedCount) throw notFound('Hindi nahanap ang item.')
   res.json({ ok: true })
 })
@@ -172,7 +175,7 @@ router.delete('/items/:id', OWNER, async (req, res) => {
 | para sa mga branch na hawak niya — hal. i-"Ubos na" ang isang ulam.
 */
 router.put('/items/:id/branch', ADMIN, withBranch(), async (req, res) => {
-  const item = await MenuItem.findOne({ _id: req.params.id, tenant: req.tenantId })
+  const item = await MenuItem.findOne({ _id: req.params.id, ...scope(req) })
   if (!item) throw notFound('Hindi nahanap ang item.')
 
   const b = req.body || {}
@@ -212,36 +215,36 @@ router.put('/items/:id/branch', ADMIN, withBranch(), async (req, res) => {
 /* ADD-ONS                                                              */
 /* ------------------------------------------------------------------ */
 router.get('/add-ons', async (req, res) => {
-  res.json(await AddOn.find({ tenant: req.tenantId }).sort({ sortOrder: 1, name: 1 }))
+  res.json(await AddOn.find({ ...scope(req) }).sort({ sortOrder: 1, name: 1 }))
 })
 
 router.post('/add-ons', OWNER, async (req, res) => {
   const data = pick(req.body, ['name', 'price', 'isAvailable', 'recipe'])
-  if (data.recipe !== undefined) data.recipe = await cleanRecipe(req.tenantId, data.recipe)
+  if (data.recipe !== undefined) data.recipe = await cleanRecipe(scope(req), data.recipe)
   if (!String(data.name || '').trim()) throw badRequest('Ilagay ang pangalan ng add-on.')
   if (!(Number(data.price) >= 0)) throw badRequest('Invalid na presyo.')
-  const count = await AddOn.countDocuments({ tenant: req.tenantId })
+  const count = await AddOn.countDocuments({ ...scope(req) })
   try {
-    res.status(201).json(await AddOn.create({ ...data, sortOrder: count, tenant: req.tenantId }))
+    res.status(201).json(await AddOn.create({ ...data, sortOrder: count, ...scope(req) }))
   } catch (e) { dup(e, 'May add-on na ganyan ang pangalan.') }
 })
 
 router.put('/add-ons/:id', ADMIN, async (req, res) => {
-  const a = await AddOn.findOne({ _id: req.params.id, tenant: req.tenantId })
+  const a = await AddOn.findOne({ _id: req.params.id, ...scope(req) })
   if (!a) throw notFound('Hindi nahanap ang add-on.')
   // Manager: availability lang
   const fields = req.user.role === 'Owner' ? ['name', 'price', 'isAvailable', 'sortOrder', 'recipe'] : ['isAvailable']
   const data = pick(req.body, fields)
-  if (data.recipe !== undefined) data.recipe = await cleanRecipe(req.tenantId, data.recipe)
+  if (data.recipe !== undefined) data.recipe = await cleanRecipe(scope(req), data.recipe)
   Object.assign(a, data)
   try { await a.save() } catch (e) { dup(e, 'May add-on na ganyan ang pangalan.') }
   res.json(a)
 })
 
 router.delete('/add-ons/:id', OWNER, async (req, res) => {
-  const r = await AddOn.deleteOne({ _id: req.params.id, tenant: req.tenantId })
+  const r = await AddOn.deleteOne({ _id: req.params.id, ...scope(req) })
   if (!r.deletedCount) throw notFound('Hindi nahanap ang add-on.')
-  await MenuItem.updateMany({ tenant: req.tenantId }, { $pull: { addOns: req.params.id } })
+  await MenuItem.updateMany({ ...scope(req) }, { $pull: { addOns: req.params.id } })
   res.json({ ok: true })
 })
 
@@ -249,7 +252,7 @@ router.delete('/add-ons/:id', OWNER, async (req, res) => {
 /* IMPORT MULA SA EXCEL: { items, addOns, mode: update|skip, dryRun }    */
 /* ------------------------------------------------------------------ */
 router.post('/import', OWNER, async (req, res) => {
-  res.json(await importMenu(req.tenantId, req.body))
+  res.json(await importMenu(scope(req), req.body))
 })
 
 export default router

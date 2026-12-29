@@ -19,6 +19,7 @@ import onboardingRoutes from './routes/onboarding.js'
 import superadminRoutes from './routes/superadmin.js'
 import noticeRoutes from './routes/notices.js'
 import billingRoutes from './routes/billing.js'
+import expansionRoutes from './routes/expansions.js'
 import { usageMeter } from './utils/usage.js'
 import { friendlyValidation } from './utils/validation.js'
 import { employeesRouter, attendanceRouter } from './routes/employees.js'
@@ -53,6 +54,7 @@ export function createApp () {
   app.use('/api/superadmin', superadminRoutes)
   app.use('/api/notices', noticeRoutes)
   app.use('/api/billing', billingRoutes)
+  app.use('/api/expansions', expansionRoutes)
   app.use('/api/employees', employeesRouter)
   app.use('/api/attendance', attendanceRouter)
 

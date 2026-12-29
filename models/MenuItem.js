@@ -1,5 +1,5 @@
 import mongoose from 'mongoose'
-import { tenantScoped } from './plugins.js'
+import { businessScoped, tenantScoped } from './plugins.js'
 
 const priceByTypeSchema = new mongoose.Schema(
   {
@@ -69,6 +69,7 @@ const menuItemSchema = new mongoose.Schema(
 )
 
 menuItemSchema.plugin(tenantScoped)
+menuItemSchema.plugin(businessScoped)
 menuItemSchema.index({ tenant: 1, category: 1, sortOrder: 1 })
 
 const TYPE_KEY = { 'Dine-In': 'dineIn', 'Take-Out': 'takeOut', Delivery: 'delivery' }

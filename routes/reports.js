@@ -2,8 +2,10 @@ import { Router } from 'express'
 import Order from '../models/Order.js'
 import Expense from '../models/Expense.js'
 import Branch from '../models/Branch.js'
+import Business from '../models/Business.js'
 import InventoryTransaction from '../models/InventoryTransaction.js'
 import CashSession from '../models/CashSession.js'
+import CashMovement from '../models/CashMovement.js'
 import HistoricalDay from '../models/HistoricalDay.js'
 import { protect, requireRole, withBranch } from '../middleware/auth.js'
 import { badRequest, round2 } from '../utils/http.js'
@@ -84,14 +86,14 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
     }
   ])
 
-  const [voids, unpaid, expenseRows, branches, costRows, cashRows] = await Promise.all([
+  const [voids, unpaid, expenseRows, branches, costRows, cashRows, ownerMoves, ownerExpenses] = await Promise.all([
     Order.aggregate([
       { $match: { ...base, status: 'Void' } },
       { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: '$total' } } }
     ]),
     Order.aggregate([
       { $match: { ...base, status: 'Open', paymentStatus: 'Unpaid' } },
-      { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: '$total' } } }
+      { $group: { _id: '$branch', count: { $sum: 1 }, amount: { $sum: '$total' } } }
     ]),
     Expense.aggregate([
       { $match: { tenant: req.tenantId, branch: { $in: req.branchIds }, date: { $gte: from, $lte: to } } },
@@ -102,7 +104,7 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
         }
       }
     ]),
-    Branch.find({ _id: { $in: req.branchIds } }).select('name').lean(),
+    Branch.find({ _id: { $in: req.branchIds } }).select('name business').lean(),
     // Food cost = halaga ng sangkap na nagamit (Sale − Void), at wastage
     InventoryTransaction.aggregate([
       {
@@ -126,7 +128,12 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
           closed: { $sum: 1 }
         }
       }
-    ])
+    ]),
+    // Pera ng may-ari: inilagay / kinuha, at mga gastos na siya ang nagbayad
+    CashMovement.find({ tenant: req.tenantId, branch: { $in: req.branchIds }, businessDate: { $gte: from, $lte: to }, owner: true })
+      .select('businessDate direction method amount reason branch').lean(),
+    Expense.find({ tenant: req.tenantId, branch: { $in: req.branchIds }, date: { $gte: from, $lte: to }, paidFrom: 'Owner' })
+      .select('date description amount branch').lean()
   ])
 
   let foodCost = 0
@@ -184,6 +191,7 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
   historical.expenses = round2(historical.expenses)
   facet.topItems.sort((a, b) => b.quantity - a.quantity || b.sales - a.sales)
   facet.topItems = facet.topItems.slice(0, 15)
+  const branchBy = new Map(branches.map(b => [String(b._id), b]))
   const branchName = new Map(branches.map(b => [String(b._id), b.name]))
 
   // Expenses
@@ -218,6 +226,47 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
   }
   const cashIn = facet.byPayment.find(p => p._id === 'Cash')?.amount || 0
 
+  const ownerRecords = [
+    ...ownerMoves.map(m => ({ kind: m.direction === 'IN' ? 'in' : 'out', date: m.businessDate, label: m.reason, method: m.method, amount: m.amount, branch: branchName.get(String(m.branch)) })),
+    ...ownerExpenses.map(e => ({ kind: 'expense', date: e.date, label: e.description, method: '', amount: e.amount, branch: branchName.get(String(e.branch)) }))
+  ].sort((a, b) => b.date.localeCompare(a.date))
+  const ownerSum = kind => round2(ownerRecords.reduce((s, r) => s + (r.kind === kind ? r.amount : 0), 0))
+  const owner = { expenses: ownerSum('expense'), in: ownerSum('in'), out: ownerSum('out') }
+  // + = mas marami ang inilabas ng may-ari; − = mas marami ang nakuha niya
+  owner.net = round2(owner.expenses + owner.in - owner.out)
+  owner.count = ownerRecords.length
+  owner.records = ownerRecords.slice(0, 300)
+
+  const byBranch = req.branchIds.map(id => {
+    const k = String(id)
+    const s = facet.byBranch.find(b => String(b._id) === k)
+    const exp = expByBranch[k] || 0
+    return {
+      branchId: id,
+      business: branchBy.get(k)?.business || null,
+      name: branchName.get(k) || '—',
+      net: round2(s?.net || 0),
+      orders: s?.orders || 0,
+      expenses: round2(exp),
+      foodCost: round2(Math.max(0, costByBranch[k] || 0)),
+      unpaid: round2(unpaid.find(u => String(u._id) === k)?.amount || 0),
+      profit: round2((s?.net || 0) - exp)
+    }
+  }).sort((a, b) => b.net - a.net)
+
+  // Pinagsamang bilang kada negosyo (may laman lang kapag higit sa isa ang saklaw)
+  const shops = await Business.find({ tenant: req.tenantId }).select('name businessType').lean()
+  const byBusiness = [{ _id: null, name: req.tenant.name, businessType: req.tenant.businessType }, ...shops].map(biz => {
+    const rows = byBranch.filter(b => String(b.business) === String(biz._id))
+    const sum = f => round2(rows.reduce((s, b) => s + b[f], 0))
+    const net = sum('net')
+    return {
+      businessId: biz._id, name: biz.name, businessType: biz.businessType, branches: rows.length,
+      net, orders: sum('orders'), expenses: sum('expenses'), foodCost: sum('foodCost'), unpaid: sum('unpaid'), profit: sum('profit'),
+      share: t.net ? round2(net / t.net * 100) : 0
+    }
+  }).filter(b => b.branches).sort((a, b) => b.net - a.net)
+
   res.json({
     from,
     to,
@@ -237,6 +286,7 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
         .sort((a, b) => b.amount - a.amount)
     },
     profit: round2(t.net - expTotal),
+    owner,
     // Galing sa inventory recipes (0 kapag walang recipe)
     foodCost: round2(Math.max(0, foodCost)),
     wastage: round2(wastage),
@@ -252,25 +302,14 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
     voids: { count: voids[0]?.count || 0, amount: round2(voids[0]?.amount || 0) },
     historical,
     edited: { count: facet.edited[0]?.count || 0, refunds: round2(facet.refunds.reduce((s, r) => s + r.amount, 0)) },
-    unpaid: { count: unpaid[0]?.count || 0, amount: round2(unpaid[0]?.amount || 0) },
+    unpaid: { count: unpaid.reduce((s, u) => s + u.count, 0), amount: round2(unpaid.reduce((s, u) => s + u.amount, 0)) },
     byPayment: facet.byPayment.map(p => ({ method: p._id, amount: round2(p.amount), count: p.count })),
     byOrderType: facet.byOrderType.map(p => ({ orderType: p._id, net: round2(p.net), orders: p.orders })),
     byHour: facet.byHour.map(h => ({ hour: h._id, net: round2(h.net), orders: h.orders })),
     discounts: facet.discounts.map(d => ({ type: d._id, amount: round2(d.amount), count: d.count })),
     topItems: facet.topItems.map(i => ({ name: i._id, quantity: i.quantity, sales: round2(i.sales) })),
-    byBranch: req.branchIds.map(id => {
-      const s = facet.byBranch.find(b => String(b._id) === String(id))
-      const exp = expByBranch[String(id)] || 0
-      return {
-        branchId: id,
-        name: branchName.get(String(id)) || '—',
-        net: round2(s?.net || 0),
-        orders: s?.orders || 0,
-        expenses: round2(exp),
-        foodCost: round2(Math.max(0, costByBranch[String(id)] || 0)),
-        profit: round2((s?.net || 0) - exp)
-      }
-    }).sort((a, b) => b.net - a.net),
+    byBranch,
+    byBusiness: byBusiness.length > 1 ? byBusiness : [],
     days
   })
 })

@@ -6,7 +6,7 @@ import { tenantScoped } from './plugins.js'
 */
 export const AUDIT_ACTIONS = [
   'order.edit', 'order.void', 'order.delete',
-  'cash.reopen', 'cash.opening', 'cash.movement.delete'
+  'cash.reopen', 'cash.opening', 'cash.movement.delete', 'cash.movement.owner'
 ]
 
 const auditLogSchema = new mongoose.Schema(

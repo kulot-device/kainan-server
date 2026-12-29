@@ -19,6 +19,8 @@ const cashMovementSchema = new mongoose.Schema(
     method: { type: String, required: true, default: 'Cash' },
     amount: { type: Number, required: true, min: 0.01 },
     reason: { type: String, default: '', trim: true },
+    // Pera ng may-ari: Cash In = inilagay niya, Cash Out = kinuha niya (hindi benta o gastos)
+    owner: { type: Boolean, default: false },
     exchangeGroup: { type: String, default: '' },
     performedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
   },

@@ -14,6 +14,7 @@ import { createTenantWithOwner } from './setup.js'
 import { HttpError, badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
 import billingRoutes from './superadminBilling.js'
+import expansionRoutes, { businessNames } from './superadminExpansions.js'
 import pushRoutes from './superadminPush.js'
 import usageRoutes from './superadminUsage.js'
 import { onlineByTenant } from '../utils/online.js'
@@ -51,6 +52,7 @@ const overdue = (t, today) =>
 router.get('/me', (req, res) => res.json({ superAdmin: publicSuperAdmin(req.superAdmin) }))
 
 router.use('/billing', billingRoutes)
+router.use('/expansions', expansionRoutes)
 router.use('/push', pushRoutes)
 router.use('/usage', usageRoutes)
 
@@ -89,7 +91,7 @@ router.get('/tenants', async (req, res) => {
     ]),
     Branch.aggregate([
       { $match: { tenant: { $in: ids }, isActive: true } },
-      { $group: { _id: '$tenant', n: { $sum: 1 } } }
+      { $group: { _id: '$tenant', n: { $sum: 1 }, businesses: { $addToSet: { $ifNull: ['$business', 'main'] } } } }
     ]),
     Order.aggregate([
       { $match: { tenant: { $in: ids }, createdAt: { $gte: since30 }, status: { $ne: 'Void' } } },
@@ -121,6 +123,7 @@ router.get('/tenants', async (req, res) => {
       trialEndsAt: t.trialEndsAt || null,
       subscriptionEndsAt: t.subscriptionEndsAt || null,
       monthlyFee: t.monthlyFee || 0,
+      extraFee: t.extraFee || 0,
       limits: t.limits || { branches: 0, users: 0 },
       contactNumber: t.contactNumber || '',
       email: t.email || '',
@@ -132,6 +135,7 @@ router.get('/tenants', async (req, res) => {
       cashier: U.get(k)?.cashiers?.[0] || null,
       users: U.get(k)?.n || 0,
       branches: B.get(k)?.n || 0,
+      businesses: B.get(k)?.businesses.length || 0,
       orders30: S.get(k)?.orders || 0,
       sales30: Math.round((S.get(k)?.sales || 0) * 100) / 100,
       lastOrderAt: S.get(k)?.lastOrderAt || null,
@@ -156,19 +160,20 @@ router.get('/tenants/:id', async (req, res) => {
   const tenant = await Tenant.findById(tid).lean()
   if (!tenant) throw notFound('Hindi nahanap ang tenant.')
   const since30 = new Date(Date.now() - 30 * DAY)
-  const [branches, users, stats, allOrders, logins] = await Promise.all([
-    Branch.find({ tenant: tid }).select('name code isActive tableCount address').sort({ createdAt: 1 }).lean(),
+  const [branches, users, stats, allOrders, logins, names] = await Promise.all([
+    Branch.find({ tenant: tid }).select('name code isActive tableCount address business extraFee').sort({ createdAt: 1 }).lean(),
     User.find({ tenant: tid }).select('name username role isActive lastLoginAt allBranches').sort({ role: 1, username: 1 }).lean(),
     Order.aggregate([
       { $match: { tenant: tid, createdAt: { $gte: since30 }, status: { $ne: 'Void' } } },
       { $group: { _id: null, orders: { $sum: 1 }, sales: { $sum: { $cond: [{ $eq: ['$paymentStatus', 'Paid'] }, '$total', 0] } } } }
     ]),
     Order.countDocuments({ tenant: tid }),
-    ActivityLog.find({ tenant: tid }).sort({ at: -1 }).limit(60).lean()
+    ActivityLog.find({ tenant: tid }).sort({ at: -1 }).limit(60).lean(),
+    businessNames(tid)
   ])
   res.json({
     tenant: { ...tenant, status: tenant.status || 'Active', plan: tenant.plan || 'Basic' },
-    branches,
+    branches: branches.map(b => ({ ...b, businessName: b.business ? names.get(String(b.business)) || '' : tenant.name })),
     users: users.sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role)),
     stats: { orders30: stats[0]?.orders || 0, sales30: Math.round((stats[0]?.sales || 0) * 100) / 100, ordersAll: allOrders },
     logins

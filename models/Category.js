@@ -1,5 +1,5 @@
 import mongoose from 'mongoose'
-import { tenantScoped } from './plugins.js'
+import { businessScoped, tenantScoped } from './plugins.js'
 
 const categorySchema = new mongoose.Schema(
   {
@@ -12,6 +12,7 @@ const categorySchema = new mongoose.Schema(
 )
 
 categorySchema.plugin(tenantScoped)
-categorySchema.index({ tenant: 1, name: 1 }, { unique: true })
+categorySchema.plugin(businessScoped)
+categorySchema.index({ tenant: 1, business: 1, name: 1 }, { unique: true })
 
 export default mongoose.model('Category', categorySchema)

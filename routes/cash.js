@@ -136,17 +136,22 @@ export async function computeLedger ({ tenant, branch, date }) {
 
   let cashIn = 0
   let cashOut = 0
+  // Bahagi ng cashIn / cashOut na sa may-ari
+  let ownerIn = 0
+  let ownerOut = 0
   for (const m of movements) {
     if (m.method === 'Cash') {
       if (m.direction === 'IN') cashIn += m.amount
       else cashOut += m.amount
+      if (m.owner && m.direction === 'IN') ownerIn += m.amount
+      if (m.owner && m.direction === 'OUT') ownerOut += m.amount
     } else {
       wallet(m.method)[m.direction === 'IN' ? 'in' : 'out'] += m.amount
     }
     timeline.push({
       at: m.createdAt, kind: m.type, direction: m.direction, method: m.method, amount: m.amount,
       label: m.reason || m.type, by: m.performedBy?.name || m.performedBy?.username,
-      ref: m._id, movementId: m._id, exchangeGroup: m.exchangeGroup || undefined
+      ref: m._id, movementId: m._id, owner: !!m.owner, exchangeGroup: m.exchangeGroup || undefined
     })
   }
 
@@ -165,6 +170,8 @@ export async function computeLedger ({ tenant, branch, date }) {
       refunds: round2(refunds),
       expenses: round2(expenseTotal),
       cashOut: round2(cashOut),
+      ownerIn: round2(ownerIn),
+      ownerOut: round2(ownerOut),
       expected
     },
     wallets: Object.values(wallets).map(w => ({
@@ -201,7 +208,7 @@ router.get('/ledger', CASH_ROLES, withBranch(), async (req, res) => {
   }
 
   // Blind count: hindi makikita ng Cashier ang inaasahan hangga't hindi sarado
-  const blind = req.user.role === 'Cashier' && req.tenant.settings.blindCashCount && ledger.session?.status !== 'Closed'
+  const blind = req.user.role === 'Cashier' && req.settings.blindCashCount && ledger.session?.status !== 'Closed'
   if (blind) {
     ledger.blind = true
     ledger.summary = { opening: ledger.summary.opening }
@@ -278,7 +285,12 @@ async function assertTodayOpen (req) {
 router.post('/movements', CASH_ROLES, withBranch(), async (req, res) => {
   const b = req.body || {}
   if (!['Cash In', 'Cash Out', 'Payout'].includes(b.type)) throw badRequest('Invalid na uri.')
-  const reason = String(b.reason || '').trim()
+  // Pera ng may-ari: opsyonal ang dahilan, at pwedeng sa e-wallet
+  const owner = b.owner === true
+  if (owner && b.type === 'Payout') throw badRequest('Cash In o Cash Out lang ang pwede sa pera ng may-ari.')
+  const method = owner && b.method ? b.method : 'Cash'
+  if (method !== 'Cash' && !req.settings.paymentMethods.includes(method)) throw badRequest('Invalid na paraan.')
+  const reason = String(b.reason || '').trim() || (owner ? (b.type === 'Cash In' ? 'Inilagay ng may-ari' : 'Kinuha ng may-ari') : '')
   if (reason.length < 3) throw badRequest('Ilagay ang dahilan o detalye.')
   const businessDate = await assertTodayOpen(req)
   const m = await CashMovement.create({
@@ -287,7 +299,8 @@ router.post('/movements', CASH_ROLES, withBranch(), async (req, res) => {
     businessDate,
     type: b.type,
     direction: b.type === 'Cash In' ? 'IN' : 'OUT',
-    method: 'Cash',
+    method,
+    owner,
     amount: money(b.amount),
     reason: reason.slice(0, 200),
     performedBy: req.user._id
@@ -302,7 +315,7 @@ router.post('/movements', CASH_ROLES, withBranch(), async (req, res) => {
 */
 router.post('/exchange', CASH_ROLES, withBranch(), async (req, res) => {
   const b = req.body || {}
-  const methods = req.tenant.settings.paymentMethods.filter(m => m !== 'Cash')
+  const methods = req.settings.paymentMethods.filter(m => m !== 'Cash')
   if (!methods.includes(b.method)) throw badRequest('Pumili ng e-wallet (hal. GCash).')
   if (!['CashToWallet', 'WalletToCash'].includes(b.direction)) throw badRequest('Invalid na direksyon.')
   const amount = money(b.amount)
@@ -317,6 +330,27 @@ router.post('/exchange', CASH_ROLES, withBranch(), async (req, res) => {
     { ...base, method: b.method, direction: cashOut ? 'IN' : 'OUT' }
   ])
   res.status(201).json(docs)
+})
+
+// Markahan (o alisin ang marka) bilang pera ng may-ari. Hindi nagbabago ang
+// halaga sa kaha, kaya pwede kahit sarado na (hal. mga lumang "Remit sa owner").
+router.patch('/movements/:id', ADMIN, withBranch(), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw notFound()
+  if (typeof req.body?.owner !== 'boolean') throw badRequest('Invalid na marka.')
+  const m = await CashMovement.findOne({ _id: req.params.id, tenant: req.tenantId, branch: req.branchId })
+  if (!m) throw notFound('Hindi nahanap ang record.')
+  if (!['Cash In', 'Cash Out'].includes(m.type)) throw badRequest('Cash In o Cash Out lang ang pwedeng markahan.')
+  if (m.owner !== req.body.owner) {
+    m.owner = req.body.owner
+    await m.save()
+    await audit(req, {
+      action: 'cash.movement.owner',
+      subject: `Kaha ${m.businessDate}`,
+      summary: `${m.owner ? 'Minarkahang' : 'Inalis ang marka na'} pera ng may-ari: ${m.type} ${m.method} ₱${m.amount} · ${m.reason}`,
+      amount: 0
+    })
+  }
+  res.json(m)
 })
 
 router.delete('/movements/:id', ADMIN, withBranch(), async (req, res) => {

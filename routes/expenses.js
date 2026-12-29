@@ -12,7 +12,7 @@ const FIELDS = ['description', 'category', 'amount', 'quantity', 'unit', 'date',
 
 function clean (req, data) {
   if (data.description !== undefined && !String(data.description).trim()) throw badRequest('Ilagay ang description.')
-  if (data.category !== undefined && !req.tenant.settings.expenseCategories.includes(data.category)) {
+  if (data.category !== undefined && !req.settings.expenseCategories.includes(data.category)) {
     throw badRequest('Invalid na category.')
   }
   if (data.amount !== undefined) {

@@ -7,13 +7,13 @@ import MenuItem from '../models/MenuItem.js'
 import AddOn from '../models/AddOn.js'
 import Branch from '../models/Branch.js'
 import Expense from '../models/Expense.js'
-import { protect, requireRole, withBranch } from '../middleware/auth.js'
+import { knownShop, protect, requireRole, withBranch } from '../middleware/auth.js'
 import { applyMovement, roundQty } from '../utils/inventory.js'
 import { badRequest, notFound, pick, round2, forbidden } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
 
 const router = Router()
-router.use(protect)
+router.use(protect, knownShop)
 
 const ADMIN = requireRole('Owner', 'Manager')
 const OWNER = requireRole('Owner')
@@ -38,7 +38,7 @@ function cleanItem (data) {
 
 async function loadItem (req, id = req.params.id) {
   if (!mongoose.isValidObjectId(id)) throw notFound('Hindi nahanap ang item.')
-  const item = await InventoryItem.findOne({ _id: id, tenant: req.tenantId })
+  const item = await InventoryItem.findOne({ _id: id, tenant: req.tenantId, business: req.businessId })
   if (!item) throw notFound('Hindi nahanap ang item.')
   return item
 }
@@ -49,10 +49,10 @@ async function loadItem (req, id = req.params.id) {
 
 router.get('/items', ADMIN, withBranch(), async (req, res) => {
   const [items, levels, menus, addOns] = await Promise.all([
-    InventoryItem.find({ tenant: req.tenantId }).sort({ category: 1, name: 1 }).lean(),
+    InventoryItem.find({ tenant: req.tenantId, business: req.businessId }).sort({ category: 1, name: 1 }).lean(),
     StockLevel.find({ tenant: req.tenantId, branch: req.branchId }).lean(),
-    MenuItem.find({ tenant: req.tenantId, 'recipe.0': { $exists: true } }).select('name recipe').lean(),
-    AddOn.find({ tenant: req.tenantId, 'recipe.0': { $exists: true } }).select('name recipe').lean()
+    MenuItem.find({ tenant: req.tenantId, business: req.businessId, 'recipe.0': { $exists: true } }).select('name recipe').lean(),
+    AddOn.find({ tenant: req.tenantId, business: req.businessId, 'recipe.0': { $exists: true } }).select('name recipe').lean()
   ])
   const levelMap = new Map(levels.map(l => [String(l.item), l]))
 
@@ -86,7 +86,7 @@ router.post('/items', OWNER, async (req, res) => {
   const data = cleanItem(pick(req.body, ['name', 'category', 'unit', 'unitCost', 'minimumStock', 'isActive']))
   if (!data.name || !data.unit) throw badRequest('Ilagay ang pangalan at unit.')
   try {
-    res.status(201).json(await InventoryItem.create({ ...data, tenant: req.tenantId }))
+    res.status(201).json(await InventoryItem.create({ ...data, tenant: req.tenantId, business: req.businessId }))
   } catch (e) { dup(e) }
 })
 
@@ -149,8 +149,8 @@ router.post('/movements', ADMIN, withBranch(), async (req, res) => {
 
     let expense = null
     if (b.recordExpense) {
-      const category = b.expenseCategory || req.tenant.settings.expenseCategories[0]
-      if (!req.tenant.settings.expenseCategories.includes(category)) throw badRequest('Invalid na expense category.')
+      const category = b.expenseCategory || req.settings.expenseCategories[0]
+      if (!req.settings.expenseCategories.includes(category)) throw badRequest('Invalid na expense category.')
       expense = await Expense.create({
         tenant: req.tenantId,
         branch: req.branchId,
@@ -204,7 +204,7 @@ router.post('/transfer', ADMIN, withBranch(), async (req, res) => {
   if (!mongoose.isValidObjectId(b.toBranch) || String(b.toBranch) === String(req.branchId)) {
     throw badRequest('Pumili ng ibang branch na padadalhan.')
   }
-  const to = await Branch.findOne({ _id: b.toBranch, tenant: req.tenantId, isActive: true })
+  const to = await Branch.findOne({ _id: b.toBranch, tenant: req.tenantId, business: req.businessId, isActive: true })
   if (!to) throw badRequest('Hindi nahanap ang branch na padadalhan.')
   if (!req.user.canAccessBranch(to._id)) throw forbidden('Wala kang access sa branch na padadalhan.')
 

@@ -56,13 +56,13 @@ router.get('/', async (req, res) => {
   const today = toBusinessDate()
   const monthStart = `${today.slice(0, 7)}-01`
   const [rows, counts, monthAgg, tenants] = await Promise.all([
-    BillingPayment.find(filter).sort({ createdAt: -1 }).limit(300).populate('tenant', 'name slug status plan monthlyFee trialEndsAt subscriptionEndsAt').lean(),
+    BillingPayment.find(filter).sort({ createdAt: -1 }).limit(300).populate('tenant', 'name slug status plan monthlyFee extraFee trialEndsAt subscriptionEndsAt').lean(),
     BillingPayment.aggregate([{ $group: { _id: '$status', n: { $sum: 1 }, amount: { $sum: '$amount' } } }]),
     BillingPayment.aggregate([
       { $match: { status: 'Verified', paymentDate: { $gte: monthStart } } },
       { $group: { _id: null, amount: { $sum: '$amount' }, n: { $sum: 1 } } }
     ]),
-    Tenant.find({ status: { $in: ['Trial', 'Active'] } }).select('name slug status plan monthlyFee trialEndsAt subscriptionEndsAt contactNumber').lean()
+    Tenant.find({ status: { $in: ['Trial', 'Active'] } }).select('name slug status plan monthlyFee extraFee trialEndsAt subscriptionEndsAt contactNumber').lean()
   ])
 
   const C = Object.fromEntries(PAYMENT_STATUSES.map(s => [s, 0]))
@@ -84,7 +84,7 @@ router.get('/', async (req, res) => {
       collectedThisMonth: monthAgg[0]?.amount || 0,
       paymentsThisMonth: monthAgg[0]?.n || 0,
       // Inaasahang kita kada buwan mula sa mga Active na may monthly fee
-      expectedMonthly: tenants.filter(t => t.status === 'Active').reduce((s, t) => s + (t.monthlyFee || 0), 0),
+      expectedMonthly: tenants.filter(t => t.status === 'Active').reduce((s, t) => s + (t.monthlyFee || 0) + (t.extraFee || 0), 0),
       overdue: dueSoon.filter(t => t.daysLeft < 0).length,
       dueSoon: dueSoon.filter(t => t.daysLeft >= 0).length
     },

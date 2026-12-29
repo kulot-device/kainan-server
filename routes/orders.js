@@ -41,8 +41,8 @@ async function buildLines (req, rawItems, orderType, { offline = false } = {}) {
     .filter(mongoose.isValidObjectId)
 
   const [menuItems, addOns] = await Promise.all([
-    MenuItem.find({ tenant: req.tenantId, _id: { $in: menuIds } }),
-    AddOn.find({ tenant: req.tenantId, _id: { $in: addOnIds } }).lean()
+    MenuItem.find({ tenant: req.tenantId, business: req.businessId, _id: { $in: menuIds } }),
+    AddOn.find({ tenant: req.tenantId, business: req.businessId, _id: { $in: addOnIds } }).lean()
   ])
   const menuMap = new Map(menuItems.map(m => [String(m._id), m]))
   const addOnMap = new Map(addOns.map(a => [String(a._id), a]))
@@ -93,7 +93,7 @@ async function buildLines (req, rawItems, orderType, { offline = false } = {}) {
 async function saveWithInventory (req, order, lines, menuMap, save, { offline = false } = {}) {
   const tenant = req.tenantId
   const branch = req.branchId
-  const settings = req.tenant.settings
+  const settings = req.settings
   const useInventory = settings.inventoryEnabled !== false
 
   const need = useInventory ? await recipeRequirements(tenant, lines) : new Map()
@@ -148,7 +148,7 @@ function recomputeTotals (order) {
 function buildPayments (req, rawPayments, total, { paidAt = new Date(), businessDate = toBusinessDate() } = {}) {
   const list = Array.isArray(rawPayments) ? rawPayments : rawPayments ? [rawPayments] : []
   if (!list.length) throw badRequest('Walang payment na nailagay.')
-  const methods = req.tenant.settings.paymentMethods
+  const methods = req.settings.paymentMethods
 
   const payments = list.map(p => {
     const method = String(p.method || '')
@@ -255,7 +255,7 @@ const CLIENT_ID = /^[\w-]{8,64}$/
 
 router.post('/', POS_ROLES, withBranch(), async (req, res) => {
   const b = req.body || {}
-  const settings = req.tenant.settings
+  const settings = req.settings
 
   /*
   | Offline sync: may `clientId` na gawa ng device. Kapag naipadala na
@@ -367,7 +367,7 @@ router.post('/:id/items', POS_ROLES, withBranch(), async (req, res) => {
   const start = order.items.length
   order.items.push(...lines)
   const added = order.items.slice(start)
-  if (req.tenant.settings.kitchenEnabled) order.kitchenStatus = 'Queued'
+  if (req.settings.kitchenEnabled) order.kitchenStatus = 'Queued'
   recomputeTotals(order)
   await saveWithInventory(req, order, added, menuMap, () => order.save())
   res.json(order)
@@ -467,7 +467,7 @@ router.post('/:id/void', ADMIN, withBranch(), async (req, res) => {
     action: 'order.void',
     order: voided._id,
     subject: `Order #${voided.orderNumber}`,
-    summary: `${voided.items.length} item(s) · ${voided.paymentStatus === 'Paid' ? `ibinalik ang ${req.tenant.settings.currencySymbol || '₱'}${Number(refunded).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'hindi pa bayad'}`,
+    summary: `${voided.items.length} item(s) · ${voided.paymentStatus === 'Paid' ? `ibinalik ang ${req.settings.currencySymbol || '₱'}${Number(refunded).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'hindi pa bayad'}`,
     reason,
     amount: -refunded,
     details: { before: snapshot(voided), orderDate: voided.businessDate }
@@ -604,7 +604,7 @@ router.post('/:id/edit', POS_ROLES, withBranch(), async (req, res) => {
     settlement = { kind: 'Payment', method: newPayments.map(x => x.method).join(' + '), amount: p.difference }
   } else if (p.difference < 0) {
     const method = String(req.body?.refundMethod || 'Cash')
-    if (!req.tenant.settings.paymentMethods.includes(method)) throw badRequest('Invalid na paraan ng refund.')
+    if (!req.settings.paymentMethods.includes(method)) throw badRequest('Invalid na paraan ng refund.')
     refund = {
       method, amount: -p.difference, reason: reason.slice(0, 200),
       refundedBy: req.user._id, refundedAt: new Date(), businessDate: toBusinessDate()
@@ -629,7 +629,7 @@ router.post('/:id/edit', POS_ROLES, withBranch(), async (req, res) => {
 
   // Ibalik sa kusina kung may nadagdag habang bukas pa
   const added = p.changes.includes('+')
-  const kitchenStatus = added && order.status === 'Open' && req.tenant.settings.kitchenEnabled &&
+  const kitchenStatus = added && order.status === 'Open' && req.settings.kitchenEnabled &&
     ['Ready', 'Served'].includes(order.kitchenStatus) ? 'Queued' : order.kitchenStatus
 
   const edit = { at: new Date(), by: req.user._id, reason: reason.slice(0, 200), before: p.before, after: p.after, settlement }
@@ -659,7 +659,7 @@ router.post('/:id/edit', POS_ROLES, withBranch(), async (req, res) => {
   }
 
   // Sangkap: i-adjust ayon sa bagong items
-  if (req.tenant.settings.inventoryEnabled !== false) {
+  if (req.settings.inventoryEnabled !== false) {
     try {
       const need = await recipeRequirements(tenant, p.lines)
       await syncIngredients({ tenant, branch, order: updated, need, user: req.user._id, reason: `Edit Order #${updated.orderNumber}` })

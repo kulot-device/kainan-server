@@ -4,6 +4,7 @@ import User from '../models/User.js'
 import Tenant, { canLogin } from '../models/Tenant.js'
 import SuperAdmin from '../models/SuperAdmin.js'
 import Branch from '../models/Branch.js'
+import Business from '../models/Business.js'
 import { touchOnline } from '../utils/online.js'
 import { HttpError, forbidden } from '../utils/http.js'
 
@@ -66,6 +67,19 @@ export async function protectSuper (req, res, next) {
 | Laging galing sa database ang role at branch access para
 | agad na mag-apply ang pagbabago (hal. na-deactivate na user).
 */
+/*
+| Aling negosyo ang gamit: ang may-ari ng branch na nasa X-Branch-Id.
+|  req.shop       → Business, o ang Tenant kung pangunahing negosyo
+|  req.businessId → null kung pangunahin
+|  req.settings   → settings ng negosyong iyon (ito ang gamitin, hindi req.tenant.settings)
+*/
+async function useShopOf (req, branch) {
+  const business = branch?.business ? await Business.findOne({ _id: branch.business, tenant: req.tenantId }) : null
+  req.shop = business || req.tenant
+  req.businessId = business?._id || null
+  req.settings = req.shop.settings
+}
+
 export async function protect (req, res, next) {
   const payload = readToken(req)
   if (payload.sa) throw forbidden('Para sa mga tindahan ang page na ito. Gamitin ang Access as sa Super Admin.')
@@ -88,6 +102,21 @@ export async function protect (req, res, next) {
   req.impersonatedBy = payload.imp || null
   req.tenant = tenant
   req.tenantId = tenant._id
+
+  const raw = req.get('x-branch-id')
+  if (raw && mongoose.isValidObjectId(raw)) {
+    const branch = await Branch.findOne({ _id: raw, tenant: tenant._id })
+    if (branch && user.canAccessBranch(branch._id)) req.headerBranch = branch
+    else req.badBranch = true
+  }
+  await useShopOf(req, req.headerBranch)
+  next()
+}
+
+// Para sa mga route na kada negosyo ang laman (menu, sangkap, settings) pero hindi
+// kada branch: huwag tumuloy sa pangunahing negosyo kung mali ang branch na ipinadala.
+export const knownShop = (req, res, next) => {
+  if (req.badBranch) throw new HttpError(400, 'Wala na o wala kang access sa napiling branch. I-refresh ang app.')
   next()
 }
 
@@ -111,23 +140,34 @@ export const withBranch = ({ allowAll = false } = {}) => async (req, res, next) 
     return next()
   }
 
+  // Lahat ng branch ng isang negosyo: "biz:main" o "biz:<id>"
+  if (allowAll && raw.startsWith('biz:')) {
+    const key = raw.slice(4)
+    if (key !== 'main' && !mongoose.isValidObjectId(key)) throw new HttpError(400, 'Invalid na negosyo.')
+    req.branchId = null
+    req.branchIds = await accessibleBranchIds(req.user, { business: key === 'main' ? null : key })
+    if (!req.branchIds.length) throw new HttpError(404, 'Hindi nahanap ang negosyo.')
+    return next()
+  }
+
   if (!raw || !mongoose.isValidObjectId(raw)) {
     throw new HttpError(400, 'Pumili muna ng branch.')
   }
 
-  const branch = await Branch.findOne({ _id: raw, tenant: req.tenantId })
+  const branch = String(req.headerBranch?._id) === raw ? req.headerBranch : await Branch.findOne({ _id: raw, tenant: req.tenantId })
   if (!branch) throw new HttpError(404, 'Hindi nahanap ang branch.')
   if (!branch.isActive) throw new HttpError(400, 'Naka-deactivate ang branch na ito.')
   if (!req.user.canAccessBranch(branch._id)) throw forbidden('Wala kang access sa branch na ito.')
 
+  if (branch !== req.headerBranch) await useShopOf(req, branch)
   req.branch = branch
   req.branchId = branch._id
   req.branchIds = [branch._id]
   next()
 }
 
-export async function accessibleBranchIds (user) {
-  const filter = { tenant: user.tenant }
+export async function accessibleBranchIds (user, extra = {}) {
+  const filter = { tenant: user.tenant, ...extra }
   if (!(user.role === 'Owner' || user.allBranches)) {
     filter._id = { $in: user.branches }
   }

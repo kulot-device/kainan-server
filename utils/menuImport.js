@@ -40,7 +40,7 @@ const PRICE_COLS = [['dineIn', 'Presyo Dine-In'], ['takeOut', 'Presyo Take-Out']
 const show = n => (n === null || n === undefined ? 'wala' : `₱${Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`)
 const onOff = b => (b ? 'Oo' : 'Hindi')
 
-export async function importMenu (tenantId, body = {}) {
+export async function importMenu (scope, body = {}) {
   const rawItems = Array.isArray(body.items) ? body.items : []
   const rawAddOns = Array.isArray(body.addOns) ? body.addOns : []
   const update = body.mode !== 'skip'
@@ -49,9 +49,9 @@ export async function importMenu (tenantId, body = {}) {
   if (rawAddOns.length > MAX_ADDONS) throw badRequest(`Hanggang ${MAX_ADDONS} add-ons lang kada import.`)
 
   const [cats, items, addOns] = await Promise.all([
-    Category.find({ tenant: tenantId }).sort({ sortOrder: 1 }).lean(),
-    MenuItem.find({ tenant: tenantId }).lean(),
-    AddOn.find({ tenant: tenantId }).lean()
+    Category.find(scope).sort({ sortOrder: 1 }).lean(),
+    MenuItem.find(scope).lean(),
+    AddOn.find(scope).lean()
   ])
 
   const catByKey = new Map(cats.map(c => [key(c.name), c]))
@@ -199,13 +199,13 @@ export async function importMenu (tenantId, body = {}) {
   const addOnId = new Map(addOns.map(a => [key(a.name), a._id]))
   const freshAddOns = addOnRows.filter(r => r.status === 'new')
   const createdAddOns = await AddOn.insertMany(freshAddOns.map((r, i) => ({
-    tenant: tenantId, name: r.name, price: r.price, isAvailable: r.available ?? true, sortOrder: addOns.length + i
+    ...scope, name: r.name, price: r.price, isAvailable: r.available ?? true, sortOrder: addOns.length + i
   })))
   createdAddOns.forEach(a => addOnId.set(key(a.name), a._id))
 
   const catId = new Map(cats.map(c => [key(c.name), c._id]))
   const nextCat = Math.max(-1, ...cats.map(c => c.sortOrder)) + 1
-  const createdCats = await Category.insertMany(result.newCategories.map((name, i) => ({ tenant: tenantId, name, sortOrder: nextCat + i })))
+  const createdCats = await Category.insertMany(result.newCategories.map((name, i) => ({ ...scope, name, sortOrder: nextCat + i })))
   createdCats.forEach(c => catId.set(key(c.name), c._id))
 
   const ids = picks => picks.map(p => addOnId.get(p))
@@ -216,7 +216,7 @@ export async function importMenu (tenantId, body = {}) {
     const sortOrder = nextSort.get(String(category)) ?? 0
     nextSort.set(String(category), sortOrder + 1)
     return {
-      tenant: tenantId,
+      ...scope,
       category,
       name: r.name,
       description: r.description,
@@ -231,7 +231,7 @@ export async function importMenu (tenantId, body = {}) {
   }))
 
   const ops = (rows, fix = s => s) => rows.filter(r => r.status === 'update')
-    .map(r => ({ updateOne: { filter: { _id: r.old._id, tenant: tenantId }, update: { $set: fix(r.set) } } }))
+    .map(r => ({ updateOne: { filter: { _id: r.old._id, ...scope }, update: { $set: fix(r.set) } } }))
   const addOnOps = ops(addOnRows)
   const itemOps = ops(itemRows, s => (s.addOns ? { ...s, addOns: ids(s.addOns) } : s))
   if (addOnOps.length) await AddOn.bulkWrite(addOnOps)

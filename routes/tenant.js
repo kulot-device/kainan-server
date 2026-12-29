@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import Tenant, { ORDER_TYPES } from '../models/Tenant.js'
-import { protect, requireRole } from '../middleware/auth.js'
-import { publicTenant } from './auth.js'
+import { knownShop, protect, requireRole } from '../middleware/auth.js'
+import { publicShop, publicTenant } from './auth.js'
 import { applyPresetMenu } from '../utils/applyPreset.js'
 import { BUSINESS_TYPES, getPreset } from '../presets/index.js'
 import { badRequest } from '../utils/http.js'
@@ -11,9 +11,10 @@ router.use(protect)
 
 router.get('/', (req, res) => res.json(publicTenant(req.tenant)))
 
-router.put('/', requireRole('Owner'), async (req, res) => {
+router.put('/', knownShop, requireRole('Owner'), async (req, res) => {
   const b = req.body || {}
-  const t = req.tenant
+  // Ang negosyo ng kasalukuyang branch (Tenant o Business; magkapareho ang fields)
+  const t = req.shop
 
   if (b.name !== undefined) {
     if (String(b.name).trim().length < 2) throw badRequest('Ilagay ang pangalan ng negosyo.')
@@ -53,14 +54,14 @@ router.put('/', requireRole('Owner'), async (req, res) => {
   if (s.receiptFooter !== undefined) t.settings.receiptFooter = String(s.receiptFooter).slice(0, 200)
 
   await t.save()
-  res.json(publicTenant(t))
+  res.json(req.businessId ? publicShop(t) : publicTenant(t))
 })
 
 // I-import ang sample menu ng isang preset (hindi binubura ang existing)
-router.post('/import-preset', requireRole('Owner'), async (req, res) => {
-  const type = req.body?.businessType || req.tenant.businessType
+router.post('/import-preset', knownShop, requireRole('Owner'), async (req, res) => {
+  const type = req.body?.businessType || req.shop.businessType
   if (!BUSINESS_TYPES.includes(type)) throw badRequest('Invalid na business type.')
-  const result = await applyPresetMenu(req.tenantId, type)
+  const result = await applyPresetMenu(req.tenantId, type, { business: req.businessId })
   res.json({ ...result, preset: getPreset(type).label })
 })
 

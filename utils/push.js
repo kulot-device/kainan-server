@@ -85,3 +85,12 @@ export function alertPayment (tenant, p) {
     url: '/superadmin/billing'
   })
 }
+
+export function alertExpansion (tenant, label, fee) {
+  notifySuperAdmins('payments', {
+    title: `🏪 Hiling: ${tenant.name}`,
+    body: `${label} · +₱${Number(fee).toLocaleString('en-PH')}/buwan. Hinihintay ang approval mo.`,
+    tag: 'expansions',
+    url: '/superadmin?tab=expansions'
+  })
+}

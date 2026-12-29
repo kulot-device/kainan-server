@@ -20,6 +20,16 @@ export function tenantScoped (schema) {
 }
 
 /*
+| Para sa data na hiwalay kada negosyo ng tindahan (branch, menu, sangkap).
+| null o wala = ang pangunahing negosyo (ang Tenant mismo).
+*/
+export function businessScoped (schema) {
+  schema.add({
+    business: { type: mongoose.Schema.Types.ObjectId, ref: 'Business', default: null }
+  })
+}
+
+/*
 | Para sa data na naka-tali rin sa isang Branch (orders, expenses...)
 */
 export function branchScoped (schema) {

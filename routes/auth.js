@@ -6,6 +6,7 @@ import { logActivity } from '../models/ActivityLog.js'
 import { alertLogin } from '../utils/push.js'
 import User from '../models/User.js'
 import Branch from '../models/Branch.js'
+import Business from '../models/Business.js'
 import { protect, signToken, signSuperToken, SUSPENDED_MESSAGE } from '../middleware/auth.js'
 import { HttpError, badRequest } from '../utils/http.js'
 
@@ -23,24 +24,28 @@ export function publicUser (u) {
   }
 }
 
-export function publicTenant (t) {
+// Ang mga ipinapakita ng app tungkol sa isang negosyo (Tenant o Business)
+export function publicShop (s) {
   return {
-    _id: t._id,
-    name: t.name,
-    slug: t.slug,
-    businessType: t.businessType,
-    tagline: t.tagline,
-    themeColor: t.themeColor,
-    settings: t.settings
+    _id: s._id,
+    name: s.name,
+    businessType: s.businessType,
+    tagline: s.tagline,
+    themeColor: s.themeColor,
+    settings: s.settings
   }
 }
 
-// Session payload: user, tenant at mga branch na accessible
+export const publicTenant = t => ({ ...publicShop(t), slug: t.slug })
+
+// Session payload: user, tenant, mga branch na accessible, at ang mga dagdag na negosyo ng mga iyon
 export async function buildSession (user, tenant) {
   const filter = { tenant: tenant._id, isActive: true }
   if (!(user.role === 'Owner' || user.allBranches)) filter._id = { $in: user.branches }
   const branches = await Branch.find(filter).sort({ createdAt: 1 }).lean()
-  return { user: publicUser(user), tenant: publicTenant(tenant), branches }
+  const ids = [...new Set(branches.map(b => b.business).filter(Boolean).map(String))]
+  const businesses = ids.length ? await Business.find({ _id: { $in: ids }, tenant: tenant._id }).sort({ createdAt: 1 }).lean() : []
+  return { user: publicUser(user), tenant: publicTenant(tenant), branches, businesses: businesses.map(publicShop) }
 }
 
 export const publicSuperAdmin = sa => ({ _id: sa._id, name: sa.name, username: sa.username, role: 'SuperAdmin' })

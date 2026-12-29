@@ -8,7 +8,7 @@ export const TENANT_PLANS = ['Trial', 'Basic', 'Standard', 'Premium']
 
 export const canLogin = t => !!t && t.isActive !== false && LOGIN_STATUSES.includes(t.status || 'Active')
 
-const tenantSettingsSchema = new mongoose.Schema(
+export const tenantSettingsSchema = new mongoose.Schema(
   {
     // Bayad muna bago ihanda (karinderia/burgeran style)
     // o bayad pagkatapos kumain (dine-in style)
@@ -92,6 +92,8 @@ const tenantSchema = new mongoose.Schema(
     trialEndsAt: { type: String, default: null },
     subscriptionEndsAt: { type: String, default: null },
     monthlyFee: { type: Number, default: 0, min: 0 },
+    // Suma ng extraFee ng mga aktibong branch (utils/expansion.js ang nag-a-update)
+    extraFee: { type: Number, default: 0, min: 0 },
     // 0 = walang limit
     limits: {
       branches: { type: Number, default: 0, min: 0 },

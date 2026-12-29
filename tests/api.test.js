@@ -35,6 +35,26 @@ async function api (method, path, { token, branch, body } = {}) {
   return { status: res.status, data }
 }
 
+// Super Admin para sa mga test na may approval
+let saToken = null
+async function superToken () {
+  if (saToken) return saToken
+  const { default: SuperAdmin } = await import('../models/SuperAdmin.js')
+  const bcrypt = (await import('bcryptjs')).default
+  await SuperAdmin.create({ username: 'tagaapruba', passwordHash: await bcrypt.hash('super-secret-456', 4) })
+  saToken = (await api('POST', '/auth/login', { body: { store: '', username: 'tagaapruba', password: 'super-secret-456' } })).data.token
+  return saToken
+}
+// Humiling at aprubahan: { status, data: branch }
+async function addBranch (token, body) {
+  const r = await api('POST', '/expansions', { token, body: { kind: 'branch', branchName: body.name, tableCount: body.tableCount } })
+  if (r.status !== 201) return r
+  const ok = await api('POST', `/superadmin/expansions/${r.data._id}/approve`, { token: await superToken(), body: {} })
+  assert.equal(ok.status, 200, JSON.stringify(ok.data))
+  const list = (await api('GET', '/branches', { token })).data
+  return { status: 201, data: list.find(b => b.name === body.name) }
+}
+
 const register = (over = {}) => api('POST', '/setup/register', {
   body: {
     businessName: 'Test Kainan',
@@ -90,7 +110,7 @@ test('buong order flow, multi-branch at tenant isolation', async () => {
   assert.equal(bad.status, 401)
 
   // Pangalawang branch
-  const b2 = await api('POST', '/branches', { token, body: { name: 'Lipa Branch', tableCount: 5 } })
+  const b2 = await addBranch(token, { name: 'Lipa Branch', tableCount: 5 })
   assert.equal(b2.status, 201)
   const lipa = b2.data._id
 
@@ -298,7 +318,7 @@ test('inventory: recipe deduction, servings, void restore, transfer, food cost',
   const main = reg.data.branches[0]._id
   assert.ok(reg.data.seeded.inventoryItems > 0)
 
-  const b2 = await api('POST', '/branches', { token, body: { name: 'Branch 2' } })
+  const b2 = await addBranch(token, { name: 'Branch 2' })
   const second = b2.data._id
 
   const inv = await api('GET', '/inventory/items', { token, branch: main })
@@ -507,7 +527,7 @@ test('employees at attendance: kada branch, cashier today lang, reliever, summar
   const reg = await register({ businessName: 'Attendance Kainan', businessType: 'kainan' })
   const { token } = reg.data
   const main = reg.data.branches[0]._id
-  const b2 = (await api('POST', '/branches', { token, body: { name: 'Branch Dos' } })).data._id
+  const b2 = (await addBranch(token, { name: 'Branch Dos' })).data._id
   await api('POST', '/users', { token, body: { username: 'kahera', password: 'secret123', role: 'Cashier', branches: [main] } })
   await api('POST', '/users', { token, body: { username: 'mgr2', password: 'secret123', role: 'Manager', branches: [b2] } })
   const login = u => api('POST', '/auth/login', { body: { store: 'attendance-kainan', username: u, password: 'secret123' } }).then(r => r.data.token)
@@ -769,7 +789,7 @@ test('historical import: kada branch, skip live days, dryRun, reports merge', as
   const reg = await register({ businessName: 'History Kainan', businessType: 'kainan' })
   const { token } = reg.data
   const branch = reg.data.branches[0]._id
-  const b2 = (await api('POST', '/branches', { token, body: { name: 'Branch Dos' } })).data._id
+  const b2 = (await addBranch(token, { name: 'Branch Dos' })).data._id
   await api('POST', '/users', { token, body: { username: 'mgr', password: 'secret123', role: 'Manager', allBranches: true } })
   const mTok = (await api('POST', '/auth/login', { body: { store: 'history-kainan', username: 'mgr', password: 'secret123' } })).data.token
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
@@ -1230,4 +1250,197 @@ test('menu import: dryRun, mga mali, bago, update, ulit, skip, tenant isolation'
   const mgr = (await api('POST', '/auth/login', { body: { store: own.tenant.slug, username: 'mgr', password: 'secret123' } })).data.token
   assert.ok(mgr)
   assert.equal((await api('POST', '/menu/import', { token: mgr, branch, body: price })).status, 403)
+})
+
+test('dagdag na branch at negosyo: approval, bayad, hiwalay na menu, reports, index', async () => {
+  const { default: Category } = await import('../models/Category.js')
+  const { default: Tenant } = await import('../models/Tenant.js')
+  const { upgradeIndexes } = await import('../utils/indexes.js')
+  const sa = await superToken()
+  const { data: own } = await register({ businessName: 'Dalawang Negosyo', businessType: 'lomihan', branchName: 'Lomi 1' })
+  const { data: other } = await register({ businessName: 'Ibang May-ari', withSampleMenu: false })
+  const token = own.token
+  const tid = own.tenant._id
+  const lomi1 = own.branches[0]._id
+  const ask = (body, t = token) => api('POST', '/expansions', { token: t, body })
+  const approve = (id, body = {}) => api('POST', `/superadmin/expansions/${id}/approve`, { token: sa, body })
+  const me = async () => (await api('GET', '/auth/me', { token })).data
+
+  // Gayahin ang lumang database: walang `business` ang dating data, at luma ang index
+  await Category.collection.updateMany({ tenant: new mongoose.Types.ObjectId(tid) }, { $unset: { business: '' } })
+  await Category.collection.createIndex({ tenant: 1, name: 1 }, { unique: true })
+  assert.ok((await api('GET', '/menu/categories', { token, branch: lomi1 })).data.length > 0)
+  await upgradeIndexes()
+  await upgradeIndexes() // ligtas ulitin
+  assert.ok(!(await Category.collection.indexes()).some(i => i.name === 'tenant_1_name_1'))
+
+  // Hindi na direktang nakakagawa ng branch
+  assert.equal((await api('POST', '/branches', { token, body: { name: 'Lusot' } })).status, 400)
+
+  // Hiling: default na ₱100; walang nalilikha hangga't hindi inaprubahan
+  let r = await ask({ kind: 'branch', branchName: 'Lomi 2', tableCount: 6 })
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  assert.equal(r.data.fee, 100)
+  const q1 = r.data._id
+  assert.equal((await ask({ kind: 'branch', branchName: 'Lomi 2' })).status, 400)
+  assert.equal((await ask({ kind: 'branch', branchName: 'Lomi 1' })).status, 400)
+  assert.equal((await ask({ kind: 'business', businessName: 'X', businessType: 'burgeran' })).status, 400)
+  assert.equal((await ask({ kind: 'business', businessName: 'Burger', businessType: 'wala' })).status, 400)
+  assert.equal((await me()).branches.length, 1)
+  assert.equal((await api('POST', `/expansions/${q1}/approve`, { token })).status, 404)
+  assert.equal((await api('POST', `/superadmin/expansions/${q1}/approve`, { token, body: {} })).status, 403)
+  assert.equal((await api('DELETE', `/expansions/${q1}`, { token: other.token })).status, 400)
+
+  // Sabay na dalawang pindot: isang branch lang
+  const twice = await Promise.all([approve(q1), approve(q1)])
+  assert.deepEqual(twice.map(x => x.status).sort(), [200, 400])
+  let s = await me()
+  assert.equal(s.branches.length, 2)
+  const lomi2 = s.branches.find(b => b.name === 'Lomi 2')._id
+
+  // Bagong negosyo, binago ng Super Admin ang bayad
+  await api('PUT', '/superadmin/expansions/settings', { token: sa, body: { fee: 150 } })
+  assert.equal((await api('PUT', '/superadmin/expansions/settings', { token: sa, body: { fee: -1 } })).status, 400)
+  r = await ask({ kind: 'business', businessName: 'Nena Burger', businessType: 'burgeran', branchName: 'Burger 1', withSampleMenu: true })
+  assert.equal(r.data.fee, 150)
+  assert.equal((await api('GET', '/superadmin/expansions/pending-count', { token: sa })).data.n, 1)
+  r = await approve(r.data._id, { fee: 120 })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  await api('PUT', '/superadmin/expansions/settings', { token: sa, body: { fee: 100 } })
+  s = await me()
+  assert.equal(s.businesses.length, 1)
+  assert.equal(s.businesses[0].name, 'Nena Burger')
+  const biz = s.businesses[0]._id
+  const burger1 = s.branches.find(b => b.name === 'Burger 1')._id
+  assert.equal(s.branches.find(b => b.name === 'Burger 1').business, biz)
+
+  // Bayad: base + mga dagdag, nakikita sa Billing at Super Admin
+  await Tenant.updateOne({ _id: tid }, { monthlyFee: 500 })
+  r = await api('GET', '/billing', { token })
+  assert.deepEqual([r.data.monthlyFee, r.data.extraFee, r.data.totalFee], [500, 220, 720])
+  r = await api('GET', '/superadmin/tenants', { token: sa })
+  const row = r.data.rows.find(t => t._id === tid)
+  assert.deepEqual([row.extraFee, row.branches, row.businesses], [220, 3, 2])
+
+  // Hiwalay na menu, sangkap at settings
+  const names = async b => (await api('GET', '/menu/pos', { token, branch: b })).data.items.map(i => i.name)
+  assert.deepEqual(await names(lomi1), await names(lomi2))
+  assert.ok(!(await names(burger1)).includes('Regular Lomi'))
+  const lomiItem = (await api('GET', '/menu/pos', { token, branch: lomi1 })).data.items.find(i => i.name === 'Regular Lomi')
+  const bItem = (await api('GET', '/menu/pos', { token, branch: burger1 })).data.items[0]
+  const cat = await api('POST', '/menu/categories', { token, branch: burger1, body: { name: 'Lomi' } })
+  assert.equal(cat.status, 201, 'pwedeng kapareho ang category ng ibang negosyo')
+  assert.equal((await api('PUT', `/menu/items/${lomiItem._id}`, { token, branch: burger1, body: { price: 1 } })).status, 404)
+  r = await api('POST', '/menu/import', { token, branch: burger1, body: { items: [{ row: 2, category: 'Lomi', name: 'Regular Lomi', price: 99 }] } })
+  assert.equal(r.data.items.new, 1)
+  assert.equal((await api('GET', '/menu/pos', { token, branch: lomi1 })).data.items.find(i => i.name === 'Regular Lomi').prices['Dine-In'], 75)
+  r = await api('PUT', '/tenant', { token, branch: burger1, body: { name: 'Burger ni Nena', settings: { receiptFooter: 'Burger!', payFirst: false } } })
+  assert.equal(r.data._id, biz)
+  s = await me()
+  assert.equal(s.tenant.name, 'Dalawang Negosyo')
+  assert.equal(s.businesses[0].name, 'Burger ni Nena')
+  const inv = await api('GET', '/inventory/items', { token, branch: burger1 })
+  assert.ok(inv.data.length && !inv.data.some(i => i.name === 'Lomi Noodles'))
+  r = await api('POST', '/inventory/transfer', { token, branch: burger1, body: { item: inv.data[0]._id, toBranch: lomi1, quantity: 1 } })
+  assert.equal(r.status, 400)
+  assert.equal((await api('GET', '/menu/items', { token, branch: other.branches[0]._id })).status, 400)
+
+  // Benta kada branch; bawal ang item ng ibang negosyo
+  const sell = (branch, item, price, quantity) => api('POST', '/orders', { token, branch, body: { orderType: 'Take-Out', items: [{ menuItem: item, quantity }], payments: [{ method: 'Cash', amount: price * quantity, tendered: price * quantity }] } })
+  assert.equal((await sell(burger1, lomiItem._id, 75, 1)).status, 400)
+  assert.equal((await sell(lomi1, lomiItem._id, 75, 2)).status, 201)
+  assert.equal((await sell(lomi2, lomiItem._id, 75, 1)).status, 201)
+  const bp = bItem.prices['Take-Out']
+  r = await sell(burger1, bItem._id, bp, 1)
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  assert.equal((await api('POST', '/expenses', { token, branch: burger1, body: { description: 'Uling', category: 'Gamit', amount: 20 } })).status, 201)
+
+  // Reports: pinagsama, kada negosyo, kada branch
+  const report = async scope => (await api('GET', '/reports/summary', { token, branch: scope })).data
+  const all = await report('all')
+  assert.equal(all.sales.net, 225 + bp)
+  assert.deepEqual(all.byBusiness.map(b => b.name).sort(), ['Burger ni Nena', 'Dalawang Negosyo'])
+  assert.equal(all.byBusiness.reduce((x, b) => x + b.net, 0), all.sales.net)
+  assert.equal(all.byBusiness.reduce((x, b) => x + b.profit, 0), all.profit)
+  const lomi = await report('biz:main')
+  assert.deepEqual([lomi.sales.net, lomi.byBranch.length, lomi.byBusiness.length], [225, 2, 0])
+  const burger = await report(`biz:${biz}`)
+  assert.deepEqual([burger.sales.net, burger.expenses.total, burger.profit], [bp, 20, bp - 20])
+  assert.equal((await report(lomi2)).sales.net, 75)
+  assert.equal((await api('GET', '/reports/summary', { token: other.token, branch: `biz:${biz}` })).status, 404)
+
+  // Cashier ng lomihan: walang nakikita sa burgeran
+  await api('POST', '/users', { token, body: { username: 'kahera', role: 'Cashier', password: 'secret123', branches: [lomi1] } })
+  const c = (await api('POST', '/auth/login', { body: { store: own.tenant.slug, username: 'kahera', password: 'secret123' } })).data
+  assert.deepEqual([c.branches.length, c.businesses.length], [1, 0])
+  assert.equal((await api('GET', '/menu/pos', { token: c.token, branch: burger1 })).status, 400)
+  assert.equal((await api('GET', '/menu/items', { token: c.token, branch: burger1 })).status, 400)
+  assert.equal((await api('GET', '/expansions', { token: c.token })).status, 403)
+
+  // Deactivate: bawas-bayad; kailangan ng approval para buksan ulit
+  assert.equal((await api('PUT', `/branches/${lomi2}`, { token, body: { isActive: false } })).status, 200)
+  assert.equal((await api('GET', '/billing', { token })).data.extraFee, 120)
+  assert.equal((await api('PUT', `/branches/${lomi2}`, { token, body: { isActive: true } })).status, 400)
+  r = await ask({ kind: 'reactivate', branch: lomi2 })
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  await approve(r.data._id)
+  assert.equal((await api('GET', '/billing', { token })).data.extraFee, 220)
+
+  // Reject at bawi; abiso sa Owner hanggang makita
+  r = await ask({ kind: 'branch', business: biz, branchName: 'Burger 2' })
+  assert.equal((await api('POST', `/superadmin/expansions/${r.data._id}/reject`, { token: sa, body: {} })).status, 400)
+  assert.equal((await api('POST', `/superadmin/expansions/${r.data._id}/reject`, { token: sa, body: { reason: 'May utang pa.' } })).status, 200)
+  r = await ask({ kind: 'branch', business: biz, branchName: 'Burger 3' })
+  assert.equal((await api('DELETE', `/expansions/${r.data._id}`, { token })).status, 200)
+  assert.equal((await approve(r.data._id)).status, 400)
+  let n = (await api('GET', '/notices', { token })).data.expansions
+  assert.equal(n[0].reason, 'May utang pa.')
+  await api('POST', '/expansions/seen', { token })
+  n = (await api('GET', '/notices', { token })).data.expansions
+  assert.equal(n.length, 0)
+  assert.equal((await me()).branches.length, 3)
+})
+
+test('pera ng may-ari: gastos, inilagay at kinuha sa kaha, reports', async () => {
+  const { data: reg } = await register({ businessName: 'May-ari Kainan', businessType: 'kainan' })
+  const token = reg.token
+  const branch = reg.branches[0]._id
+  await api('POST', '/users', { token, body: { username: 'kahera', role: 'Cashier', password: 'secret123', branches: [branch] } })
+  const cTok = (await api('POST', '/auth/login', { body: { store: reg.tenant.slug, username: 'kahera', password: 'secret123' } })).data.token
+  const move = (body, t = token) => api('POST', '/cash/movements', { token: t, branch, body })
+  const report = async () => (await api('GET', '/reports/summary', { token, branch })).data
+
+  await api('POST', '/cash/open', { token, branch, body: { openingCash: 1000 } })
+  let r = await move({ type: 'Cash In', owner: true, amount: 2000 }, cTok) // opsyonal ang dahilan
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  assert.equal(r.data.reason, 'Inilagay ng may-ari')
+  await move({ type: 'Cash Out', owner: true, amount: 700, reason: 'Pambili sa bahay' })
+  await move({ type: 'Cash Out', owner: true, amount: 300, method: 'GCash' })
+  const remit = await move({ type: 'Cash Out', amount: 500, reason: 'Remit sa owner' }) // hindi pa minarkahan
+  const rider = await move({ type: 'Payout', amount: 50, reason: 'Rider' })
+  assert.equal((await move({ type: 'Payout', owner: true, amount: 5 })).status, 400)
+  assert.equal((await move({ type: 'Cash Out', owner: true, amount: 5, method: 'Bitcoin' })).status, 400)
+  assert.equal((await move({ type: 'Cash Out', amount: 5 })).status, 400)
+  await api('POST', '/expenses', { token, branch, body: { description: 'Kuryente', category: 'Gamit', amount: 1500, paidFrom: 'Owner' } })
+  await api('POST', '/expenses', { token, branch, body: { description: 'Yelo', category: 'Gamit', amount: 40 } })
+
+  const l = (await api('GET', '/cash/ledger', { token, branch })).data
+  assert.deepEqual([l.summary.ownerIn, l.summary.ownerOut, l.summary.cashOut], [2000, 700, 1250])
+  assert.equal(l.summary.expected, 1000 + 2000 - 1250 - 40) // hindi kasama ang GCash at bayad ng may-ari
+  assert.equal(l.wallets.find(w => w.method === 'GCash').net, -300)
+
+  let o = await report()
+  assert.deepEqual([o.owner.expenses, o.owner.in, o.owner.out, o.owner.net, o.owner.count], [1500, 2000, 1000, 2500, 4])
+  assert.equal(o.expenses.total, 1540)
+  assert.equal(o.profit, -1540) // hindi benta o gastos ang inilagay at kinuha
+
+  // Markahan ang lumang record kahit sarado na ang kaha; hindi nagbabago ang bilang
+  await api('POST', '/cash/close', { token, branch, body: { countedCash: 1710 } })
+  const mark = (id, owner, t = token) => api('PATCH', `/cash/movements/${id}`, { token: t, branch, body: { owner } })
+  assert.equal((await mark(remit.data._id, true, cTok)).status, 403)
+  assert.equal((await mark(rider.data._id, true)).status, 400)
+  assert.equal((await mark(remit.data._id, true)).status, 200)
+  o = await report()
+  assert.deepEqual([o.owner.out, o.owner.net, o.cash.variance], [1500, 2000, 0])
+  assert.equal((await api('GET', '/cash/ledger', { token, branch })).data.changedSinceClose, false)
 })
