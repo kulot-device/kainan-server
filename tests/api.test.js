@@ -55,7 +55,7 @@ async function addBranch (token, body) {
   return { status: 201, data: list.find(b => b.name === body.name) }
 }
 
-const register = (over = {}) => api('POST', '/setup/register', {
+const submitRegistration = (over = {}) => api('POST', '/setup/register', {
   body: {
     businessName: 'Test Kainan',
     username: 'owner',
@@ -63,6 +63,18 @@ const register = (over = {}) => api('POST', '/setup/register', {
     ...over
   }
 })
+// Magrehistro, aprubahan ng Super Admin, at mag-login: { status, data: session + seeded }
+async function register (over = {}) {
+  const r = await submitRegistration(over)
+  if (r.status !== 201) return r
+  const sa = await superToken()
+  const row = (await api('GET', '/superadmin/tenants', { token: sa })).data.rows.find(t => t.slug === r.data.tenant.slug)
+  const ok = await api('POST', `/superadmin/tenants/${row._id}/approve`, { token: sa })
+  assert.equal(ok.status, 200, JSON.stringify(ok.data))
+  const s = await api('POST', '/auth/login', { body: { store: r.data.tenant.slug, username: over.username || 'owner', password: over.password || 'secret123' } })
+  assert.equal(s.status, 200, JSON.stringify(s.data))
+  return { status: 201, data: { ...s.data, seeded: r.data.seeded } }
+}
 
 test('presets: lahat ng 8 business types, kainan ang default', async () => {
   const { status, data } = await api('GET', '/setup/presets')
@@ -92,6 +104,52 @@ test('register: walang businessType = kainan; blank menu option', async () => {
   assert.equal(data.seeded.items, 0)
   const dup = await register({ businessName: 'Default Shop' })
   assert.equal(dup.status, 400)
+})
+
+test('registration: Pending muna, approve/reject ng Super Admin', async () => {
+  const sa = await superToken()
+  const find = async slug => (await api('GET', '/superadmin/tenants', { token: sa })).data.rows.find(t => t.slug === slug)
+  const login = (store, password = 'secret123') => api('POST', '/auth/login', { body: { store, username: 'owner', password } })
+  const pendingN = async () => (await api('GET', '/superadmin/registrations/pending-count', { token: sa })).data.n
+  const n0 = await pendingN()
+
+  const r = await submitRegistration({ businessName: 'Hintay Kainan', contactNumber: '0917 000 0000' })
+  assert.equal(r.status, 201)
+  assert.equal(r.data.token, undefined) // walang kusang login
+  assert.equal(r.data.pending, true)
+  assert.equal(await pendingN(), n0 + 1)
+  let t = await find('hintay-kainan')
+  assert.equal(t.status, 'Pending')
+  assert.equal(t.trialEndsAt, null)
+  assert.equal(t.contactNumber, '0917 000 0000')
+
+  // Tamang password: sasabihing naghihintay. Maling password: karaniwang mensahe lang.
+  const wait = await login('hintay-kainan')
+  assert.equal(wait.status, 403)
+  assert.match(wait.data.message, /approval/)
+  assert.equal((await login('hintay-kainan', 'mali-ito')).status, 401)
+  assert.equal((await api('GET', '/auth/stores?q=hintay')).data.length, 0)
+
+  // Hindi malulusutan sa Edit Status, at Super Admin lang ang makakapag-approve
+  assert.equal((await api('PATCH', `/superadmin/tenants/${t._id}`, { token: sa, body: { status: 'Active' } })).status, 400)
+  assert.equal((await api('POST', `/superadmin/tenants/${t._id}/approve`)).status, 401)
+
+  assert.equal((await api('POST', `/superadmin/tenants/${t._id}/reject`, { token: sa, body: {} })).status, 400)
+  assert.equal((await api('POST', `/superadmin/tenants/${t._id}/reject`, { token: sa, body: { reason: 'Doble ang registration.' } })).status, 200)
+  const no = await login('hintay-kainan')
+  assert.equal(no.status, 403)
+  assert.match(no.data.message, /Doble ang registration/)
+
+  // Nagbago ang isip: approve pa rin, at ngayon nagsisimula ang trial
+  assert.equal((await api('POST', `/superadmin/tenants/${t._id}/approve`, { token: sa })).status, 200)
+  assert.equal((await api('POST', `/superadmin/tenants/${t._id}/approve`, { token: sa })).status, 400)
+  t = await find('hintay-kainan')
+  assert.equal(t.status, 'Trial')
+  assert.ok(t.trialEndsAt)
+  const s = await login('hintay-kainan')
+  assert.equal(s.status, 200)
+  assert.equal((await api('GET', '/auth/me', { token: s.data.token })).status, 200)
+  assert.equal((await api('PATCH', `/superadmin/tenants/${t._id}`, { token: sa, body: { status: 'Pending' } })).status, 400)
 })
 
 test('buong order flow, multi-branch at tenant isolation', async () => {
@@ -729,7 +787,7 @@ test('offline sync: idempotent clientId, petsa ng benta, ubos na item, servings,
   const A = adobo.prices['Take-Out']
   await api('PUT', `/menu/items/${adobo._id}/branch`, { token, branch, body: { stock: 1 } })
 
-  const yesterday = new Date(Date.now() - 20 * 3600000)
+  const yesterday = new Date(Date.now() - 24 * 3600000)
   const yKey = yesterday.toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
   const body = {
     clientId: 'dev1-abcdef123456',
@@ -1056,7 +1114,7 @@ test('billing: bayad ng Owner, verify/reject/record ng SA, paalala, push alerts'
   assert.equal((await api('POST', '/superadmin/push/subscribe', { token: sa, body: { subscription: { endpoint: 'http://x', keys: sub.keys } } })).status, 400)
   let r = await api('POST', '/superadmin/push/subscribe', { token: sa, body: { subscription: sub } })
   assert.equal(r.status, 200)
-  assert.deepEqual(r.data.prefs, { logins: true, payments: true })
+  assert.deepEqual(r.data.prefs, { registrations: true, logins: true, payments: true })
   r = await api('GET', '/superadmin/push', { token: sa })
   assert.ok(r.data.publicKey.length > 40)
   assert.equal(r.data.devices.length, 1)
@@ -1066,10 +1124,10 @@ test('billing: bayad ng Owner, verify/reject/record ng SA, paalala, push alerts'
   const slug = reg.data.tenant.slug
   const tid = reg.data.tenant._id
   await tick()
-  assert.ok(sent.some(s => s.title.includes('Bayad Kainan') && s.body.includes('BAGONG TINDAHAN')))
+  assert.ok(sent.some(s => s.title.includes('Bagong registration: Bayad Kainan') && s.url.includes('tab=registrations')))
   const oTok = (await login(slug, 'bayadowner', 'secret123')).data.token
   await tick()
-  assert.ok(sent.some(s => s.tag === 'logins' && s.body.includes('nag-login') && !s.body.includes('BAGONG')))
+  assert.ok(sent.some(s => s.tag === 'logins' && s.body.includes('nag-login')))
 
   // Billing ng Owner (Trial, 30 araw)
   r = await api('GET', '/billing', { token: oTok })

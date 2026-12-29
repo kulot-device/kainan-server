@@ -2,7 +2,9 @@ import mongoose from 'mongoose'
 import { BUSINESS_TYPES } from '../presets/index.js'
 
 const ORDER_TYPES = ['Dine-In', 'Take-Out', 'Delivery']
-export const TENANT_STATUSES = ['Trial', 'Active', 'Suspended', 'Closed']
+export const TENANT_STATUSES = ['Pending', 'Trial', 'Active', 'Suspended', 'Closed', 'Rejected']
+// Bagong registration: approve o reject lang ang paraan para mapalitan
+export const REGISTRATION_STATUSES = ['Pending', 'Rejected']
 export const LOGIN_STATUSES = ['Trial', 'Active']
 export const TENANT_PLANS = ['Trial', 'Basic', 'Standard', 'Premium']
 
@@ -83,12 +85,14 @@ const tenantSchema = new mongoose.Schema(
 
     /*
     | Platform (Super Admin)
-    |  status: Trial / Active → nakakapag-login; Suspended / Closed → hindi
+    |  status: Trial / Active → nakakapag-login; ang iba → hindi
+    |  Pending = bagong registration na hinihintay ang approval; Rejected = tinanggihan
     |  Ang mga petsa ay YYYY-MM-DD (Asia/Manila). Paalala lang ang expiry;
     |  hindi ito kusang naglo-lock.
     */
     status: { type: String, enum: TENANT_STATUSES, default: 'Active', index: true },
     plan: { type: String, enum: TENANT_PLANS, default: 'Basic' },
+    rejectReason: { type: String, default: '', maxlength: 300 },
     trialEndsAt: { type: String, default: null },
     subscriptionEndsAt: { type: String, default: null },
     monthlyFee: { type: Number, default: 0, min: 0 },

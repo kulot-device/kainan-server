@@ -1,13 +1,13 @@
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
-import Tenant, { canLogin } from '../models/Tenant.js'
+import Tenant, { canLogin, REGISTRATION_STATUSES } from '../models/Tenant.js'
 import SuperAdmin from '../models/SuperAdmin.js'
 import { logActivity } from '../models/ActivityLog.js'
 import { alertLogin } from '../utils/push.js'
 import User from '../models/User.js'
 import Branch from '../models/Branch.js'
 import Business from '../models/Business.js'
-import { protect, signToken, signSuperToken, SUSPENDED_MESSAGE } from '../middleware/auth.js'
+import { protect, signToken, signSuperToken, blockedMessage } from '../middleware/auth.js'
 import { HttpError, badRequest } from '../utils/http.js'
 
 const router = Router()
@@ -90,7 +90,7 @@ router.post('/login', async (req, res) => {
 
   if (!canLogin(tenant)) {
     await logActivity(req, { event: 'BLOCKED_LOGIN', tenant: tenant._id, user: user._id, username, detail: tenant.status })
-    throw new HttpError(403, SUSPENDED_MESSAGE)
+    throw new HttpError(403, blockedMessage(tenant))
   }
 
   user.lastLoginAt = new Date()
@@ -115,7 +115,7 @@ router.get('/stores', async (req, res) => {
   const name = new RegExp(`(^|[\\s-])${safe}`, 'i')
   const [exact, rows] = await Promise.all([
     Tenant.findOne({ isActive: true, slug: q.toLowerCase() }).select('name slug businessType').lean(),
-    Tenant.find({ isActive: true, $or: [{ slug }, { name }] }).select('name slug businessType').sort({ name: 1 }).limit(5).lean()
+    Tenant.find({ isActive: true, status: { $nin: REGISTRATION_STATUSES }, $or: [{ slug }, { name }] }).select('name slug businessType').sort({ name: 1 }).limit(5).lean()
   ])
   // Laging kasama ang eksaktong code kahit marami ang kapareho
   const list = exact ? [exact, ...rows.filter(t => t.slug !== exact.slug)].slice(0, 5) : rows

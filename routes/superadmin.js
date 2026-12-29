@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
-import Tenant, { TENANT_STATUSES, TENANT_PLANS, canLogin } from '../models/Tenant.js'
+import Tenant, { TENANT_STATUSES, REGISTRATION_STATUSES, TENANT_PLANS, canLogin } from '../models/Tenant.js'
 import User from '../models/User.js'
 import Branch from '../models/Branch.js'
 import Order from '../models/Order.js'
@@ -10,7 +10,7 @@ import ActivityLog, { ACTIVITY_EVENTS, logActivity } from '../models/ActivityLog
 import Announcement, { ANNOUNCEMENT_TYPES } from '../models/Announcement.js'
 import { protectSuper, signImpersonationToken, IMPERSONATION_SECONDS } from '../middleware/auth.js'
 import { buildSession, publicSuperAdmin } from './auth.js'
-import { createTenantWithOwner } from './setup.js'
+import { createTenantWithOwner, trialEnd } from './setup.js'
 import { HttpError, badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
 import billingRoutes from './superadminBilling.js'
@@ -128,6 +128,7 @@ router.get('/tenants', async (req, res) => {
       contactNumber: t.contactNumber || '',
       email: t.email || '',
       notes: t.notes || '',
+      rejectReason: t.rejectReason || '',
       forcedMessage: t.forcedMessage || '',
       themeColor: t.themeColor,
       createdAt: t.createdAt,
@@ -152,6 +153,34 @@ router.get('/tenants', async (req, res) => {
     counts: { ...counts, total: Object.values(counts).reduce((a, b) => a + b, 0), overdue: rows.filter(r => r.overdue).length, active24h: logins24.length },
     rows
   })
+})
+
+// ===== Bagong registration: approve / reject =====
+
+router.get('/registrations/pending-count', async (req, res) => {
+  res.json({ n: await Tenant.countDocuments({ status: 'Pending' }) })
+})
+
+// Sabay ang pag-check at pagpalit ng status, para hindi madoble ang desisyon
+async function decide (req, from, set) {
+  const t = await Tenant.findOneAndUpdate({ _id: id(req.params.id), status: { $in: from } }, { $set: set }, { returnDocument: 'after' }).lean()
+  if (!t) throw badRequest('Hindi na naghihintay ng approval ang registration na ito. I-refresh ang page.')
+  return t
+}
+
+// Dito nagsisimula ang libreng trial, hindi sa araw ng pagrehistro. Pwede ring baguhin ang isip sa na-reject na.
+router.post('/tenants/:id/approve', async (req, res) => {
+  const t = await decide(req, REGISTRATION_STATUSES, { status: 'Trial', trialEndsAt: trialEnd(), rejectReason: '' })
+  await saLog(req, { event: 'REGISTRATION_APPROVED', tenant: t._id, detail: `${t.slug} · trial hanggang ${t.trialEndsAt}` })
+  res.json({ status: t.status, trialEndsAt: t.trialEndsAt })
+})
+
+router.post('/tenants/:id/reject', async (req, res) => {
+  const reason = str(req.body?.reason, 300)
+  if (!reason) throw badRequest('Ilagay ang dahilan. Makikita ito ng nagrehistro sa login page.')
+  const t = await decide(req, ['Pending'], { status: 'Rejected', rejectReason: reason })
+  await saLog(req, { event: 'REGISTRATION_REJECTED', tenant: t._id, detail: `${t.slug} · ${reason}` })
+  res.json({ status: t.status })
 })
 
 // GET /tenants/:id → detalye, branches, users, mga login
@@ -203,6 +232,7 @@ router.patch('/tenants/:id', async (req, res) => {
 
   if (b.status !== undefined) {
     if (!TENANT_STATUSES.includes(b.status)) throw badRequest('Invalid na status.')
+    if (b.status !== t.status && [b.status, t.status].some(s => REGISTRATION_STATUSES.includes(s))) throw badRequest('Gamitin ang Approve o Reject para sa bagong registration.')
     set('status', b.status)
   }
   if (b.plan !== undefined) {

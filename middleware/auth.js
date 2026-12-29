@@ -35,7 +35,12 @@ export function signSuperToken (sa) {
   )
 }
 
-export const SUSPENDED_MESSAGE = 'Naka-suspend ang account ng negosyong ito. Makipag-ugnayan sa admin ng Kainan POS.'
+// Bakit hindi makapag-login ang tindahan
+export function blockedMessage (tenant) {
+  if (tenant.status === 'Pending') return 'Hinihintay pa ang approval ng registration ng tindahang ito. Subukan ulit mamaya.'
+  if (tenant.status === 'Rejected') return `Hindi na-approve ang registration ng tindahang ito.${tenant.rejectReason ? ` Dahilan: ${tenant.rejectReason}` : ''}`
+  return 'Naka-suspend ang account ng negosyong ito. Makipag-ugnayan sa admin ng Kainan POS.'
+}
 
 function readToken (req) {
   const header = req.headers.authorization || ''
@@ -94,7 +99,7 @@ export async function protect (req, res, next) {
     throw new HttpError(401, 'Hindi na aktibo ang negosyong ito.')
   }
   // Agad na epekto ang suspend (pero tuloy ang Access as ng Super Admin)
-  if (!canLogin(tenant) && !payload.imp) throw new HttpError(401, SUSPENDED_MESSAGE)
+  if (!canLogin(tenant) && !payload.imp) throw new HttpError(401, blockedMessage(tenant))
 
   if (!payload.imp) touchOnline(user)
 

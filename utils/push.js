@@ -3,11 +3,13 @@ import PushSubscription from '../models/PushSubscription.js'
 import { getSetting, setSetting } from '../models/PlatformSetting.js'
 
 /*
-| Web push sa Super Admin (login ng tindahan, bagong bayad).
+| Web push sa Super Admin (bagong registration, login ng tindahan, bagong bayad).
 | VAPID keys: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY sa .env; kung wala,
 | kusang ginagawa at sine-save sa database (para pareho pa rin pag nag-restart).
 | Hindi kailanman nagpapabagal o nagpapabagsak ng request ang push.
 */
+// Tinatanggihan ng Apple (403 BadJwtToken) kapag hindi totoong domain ang nagpadala
+const SUBJECT = 'https://kainan.rdtsystems.fyi'
 let vapidPromise = null
 // Para sa tests: palitan ang tagapadala
 let sender = (sub, payload) => webpush.sendNotification(sub, payload, { TTL: 3600 })
@@ -28,7 +30,7 @@ export function getVapid () {
           pub = k.publicKey; priv = k.privateKey
         }
       }
-      webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:admin@kainan.local', pub, priv)
+      webpush.setVapidDetails(process.env.VAPID_SUBJECT || SUBJECT, pub, priv)
       return { publicKey: pub }
     })().catch(err => { vapidPromise = null; throw err })
   }
@@ -40,7 +42,7 @@ const timeNow = () => new Date().toLocaleTimeString('en-PH', {
 })
 
 /*
-| kind: 'logins' | 'payments' (o 'test' para sa iisang endpoint)
+| kind: 'registrations' | 'logins' | 'payments' (o 'test' para sa iisang endpoint)
 | payload: { title, body, url, tag }
 */
 export async function notifySuperAdmins (kind, payload, { endpoint } = {}) {
@@ -59,7 +61,7 @@ export async function notifySuperAdmins (kind, payload, { endpoint } = {}) {
       } catch (err) {
         // 404/410 = wala na ang subscription (na-uninstall, na-clear) → burahin
         if (err?.statusCode === 404 || err?.statusCode === 410) await PushSubscription.deleteOne({ _id: s._id })
-        else console.warn('[push]', err?.statusCode || '', err?.message)
+        else console.warn('[push]', err?.statusCode || '', err?.message, String(err?.body || '').slice(0, 200))
       }
     }))
     return sent
@@ -70,11 +72,20 @@ export async function notifySuperAdmins (kind, payload, { endpoint } = {}) {
 }
 
 // Fire-and-forget: hindi hinihintay ng request
-export function alertLogin (tenant, user, extra = '') {
+export function alertLogin (tenant, user) {
   notifySuperAdmins('logins', {
     title: `🔑 ${tenant.name}`,
-    body: `${user.name || user.username} (${user.role}) nag-login${extra} · ${timeNow()}`,
+    body: `${user.name || user.username} (${user.role}) nag-login · ${timeNow()}`,
     url: '/superadmin?tab=activity'
+  })
+}
+
+export function alertRegistration (tenant, owner) {
+  notifySuperAdmins('registrations', {
+    title: `✨ Bagong registration: ${tenant.name}`,
+    body: `${[owner.name, tenant.contactNumber].filter(Boolean).join(' · ')} · ${timeNow()}. Hinihintay ang approval mo.`,
+    tag: `registration-${tenant._id}`,
+    url: '/superadmin?tab=registrations'
   })
 }
 

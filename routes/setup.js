@@ -6,13 +6,11 @@ import User from '../models/User.js'
 import Category from '../models/Category.js'
 import MenuItem from '../models/MenuItem.js'
 import AddOn from '../models/AddOn.js'
-import { signToken } from '../middleware/auth.js'
 import { presetSummaries, getPreset, BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE } from '../presets/index.js'
 import { applyPresetMenu } from '../utils/applyPreset.js'
 import { badRequest, slugify } from '../utils/http.js'
-import { buildSession } from './auth.js'
 import { logActivity } from '../models/ActivityLog.js'
-import { alertLogin } from '../utils/push.js'
+import { alertRegistration } from '../utils/push.js'
 import { toBusinessDate, addDays } from '../utils/dates.js'
 
 const router = Router()
@@ -39,16 +37,17 @@ router.get('/slug-available', async (req, res) => {
 |--------------------------------------------------------------------------
 | Initial setup: gagawa ng bagong Tenant, unang Branch, Owner account
 | at (opsyonal) sample menu base sa napiling business type.
+| Pending muna ito: hindi makakapag-login hangga't hindi ina-approve ng Super Admin.
 */
 router.post('/register', async (req, res) => {
-  const { tenant, owner, seeded } = await createTenantWithOwner(req.body || {})
-  await logActivity(req, { event: 'LOGIN', tenant: tenant._id, user: owner._id, username: owner.username, detail: 'Owner (bagong setup)' })
-  alertLogin(tenant, owner, ' · ✨ BAGONG TINDAHAN')
-  const session = await buildSession(owner, tenant)
-  res.status(201).json({ ...session, token: signToken(owner), seeded })
+  const { tenant, owner, seeded } = await createTenantWithOwner(req.body || {}, { status: 'Pending' })
+  await logActivity(req, { event: 'REGISTERED', tenant: tenant._id, user: owner._id, username: owner.username, detail: tenant.slug })
+  alertRegistration(tenant, owner)
+  res.status(201).json({ pending: true, tenant: { name: tenant.name, slug: tenant.slug }, seeded })
 })
 
 export const TRIAL_DAYS = 30
+export const trialEnd = () => addDays(toBusinessDate(), TRIAL_DAYS)
 
 /*
 | Gumagawa ng Tenant + unang Branch + Owner (+ sample menu).
@@ -100,7 +99,7 @@ export async function createTenantWithOwner (b, { status = 'Trial', plan = 'Tria
     tenant = await Tenant.create({
       status,
       plan,
-      trialEndsAt: status === 'Trial' ? addDays(toBusinessDate(), TRIAL_DAYS) : null,
+      trialEndsAt: status === 'Trial' ? trialEnd() : null,
       contactNumber: String(b.contactNumber || '').trim().slice(0, 40),
       email: String(b.email || '').trim().slice(0, 120),
       name,

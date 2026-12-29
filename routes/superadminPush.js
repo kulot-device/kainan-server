@@ -6,7 +6,7 @@ import { getVapid, notifySuperAdmins } from '../utils/push.js'
 
 /*
 | Push notifications ng Super Admin — naka-mount sa /api/superadmin/push
-| Isang subscription kada device; may sariling prefs (login / bayad).
+| Isang subscription kada device; may sariling prefs (registration / login / bayad).
 */
 const router = Router()
 
@@ -15,13 +15,13 @@ const endpointOf = v => {
   if (!/^https:\/\/\S+$/.test(e) || e.length > 1000) throw badRequest('Invalid na push subscription.')
   return e
 }
-const prefsOf = (p = {}) => ({ logins: p.logins !== false, payments: p.payments !== false })
+const prefsOf = (p = {}) => ({ registrations: p?.registrations !== false, logins: p.logins !== false, payments: p.payments !== false })
 const deviceOf = s => ({
   _id: s._id,
   endpoint: s.endpoint,
   host: (() => { try { return new URL(s.endpoint).host } catch { return '' } })(),
   userAgent: s.userAgent,
-  prefs: s.prefs,
+  prefs: prefsOf(s.prefs),
   createdAt: s.createdAt,
   lastSentAt: s.lastSentAt
 })

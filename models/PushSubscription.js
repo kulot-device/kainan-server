@@ -12,6 +12,7 @@ const pushSubscriptionSchema = new mongoose.Schema({
     auth: { type: String, required: true }
   },
   prefs: {
+    registrations: { type: Boolean, default: true },
     logins: { type: Boolean, default: true },
     payments: { type: Boolean, default: true }
   },
