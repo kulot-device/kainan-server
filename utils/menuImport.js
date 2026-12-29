@@ -1,7 +1,9 @@
+import mongoose from 'mongoose'
 import Category from '../models/Category.js'
 import MenuItem from '../models/MenuItem.js'
 import AddOn from '../models/AddOn.js'
 import { badRequest, round2 } from './http.js'
+import { cleanOptions, cleanSizes, lowestPrice } from './variants.js'
 
 /*
 | Maramihang import ng menu mula sa Excel template.
@@ -37,6 +39,45 @@ function yesNo (v) {
 }
 
 const PRICE_COLS = [['dineIn', 'Presyo Dine-In'], ['takeOut', 'Presyo Take-Out'], ['delivery', 'Presyo Delivery']]
+const NONE = ['wala', 'none', 'hindi', 'no']
+
+/*
+| "12oz=100; 16oz=120"            → mga laki
+| "Timpla*: Hot, Iced; Gatas: Fresh, Oat=30" → mga pagpipilian (* = kailangang pumili)
+*/
+const splitOn = (s, re) => s.split(re).map(text).filter(Boolean)
+function namePrice (s) {
+  const at = s.lastIndexOf('=')
+  return at < 0 ? { name: text(s), price: null } : { name: text(s.slice(0, at)), price: money(s.slice(at + 1)) }
+}
+async function readSizes (scope, v) {
+  if (key(v) === '') return null
+  if (NONE.includes(key(v))) return []
+  const sizes = splitOn(String(v), /[;\n]/).map(namePrice)
+  const bad = sizes.find(s => s.price === null || Number.isNaN(s.price))
+  if (bad) throw badRequest(`Mga Laki: walang malinaw na presyo ang "${bad.name}". Halimbawa: 12oz=100; 16oz=120`)
+  return cleanSizes(scope, sizes)
+}
+function readOptions (v) {
+  if (key(v) === '') return null
+  if (NONE.includes(key(v))) return []
+  return cleanOptions(splitOn(String(v), /[;\n]/).map(g => {
+    const at = g.indexOf(':')
+    if (at < 0) throw badRequest(`Pagpipilian: kulang ng ":" ang "${g}". Halimbawa: Timpla*: Hot, Iced`)
+    const name = text(g.slice(0, at))
+    const choices = splitOn(g.slice(at + 1), ',').map(namePrice)
+    const bad = choices.find(c => Number.isNaN(c.price))
+    if (bad) throw badRequest(`Pagpipilian: hindi mabasa ang presyo ng "${bad.name}".`)
+    return { name: name.replace(/\s*\*$/, ''), required: name.endsWith('*'), choices }
+  }))
+}
+const sizesText = l => (l || []).map(s => `${s.name}=${s.price}`).join('; ')
+const optionsText = l => (l || []).map(g => `${g.name}${g.required ? '*' : ''}: ${g.choices.map(c => c.name + (c.price ? `=${c.price}` : '')).join(', ')}`).join('; ')
+// Mali sa isang cell = mali ng row, hindi ng buong import
+async function cell (errors, fn) {
+  try { return await fn() } catch (e) { if (!e.status) throw e; errors.push(e.message); return null }
+}
+
 const show = n => (n === null || n === undefined ? 'wala' : `₱${Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2 })}`)
 const onOff = b => (b ? 'Oo' : 'Hindi')
 
@@ -98,7 +139,7 @@ export async function importMenu (scope, body = {}) {
   function readAddOns (v, errors) {
     const s = key(v)
     if (s === '') return null
-    if (['wala', 'none', 'hindi', 'no'].includes(s)) return false
+    if (NONE.includes(s)) return false
     if (['lahat', 'all', 'oo', 'yes'].includes(s)) return []
     // Subukan muna nang buo, sakaling may kuwit ang mismong pangalan
     const raw = String(v)
@@ -110,7 +151,8 @@ export async function importMenu (scope, body = {}) {
 
   const seen = new Map()
   const newCats = new Map()
-  const itemRows = rawItems.map((r, i) => {
+  const itemRows = []
+  for (const [i, r] of rawItems.entries()) {
     const row = rowNo(r, i)
     const errors = []
     const warnings = []
@@ -118,7 +160,17 @@ export async function importMenu (scope, body = {}) {
     const category = text(r?.category)
     const name = text(r?.name)
     const description = text(r?.description)
-    const price = money(r?.price)
+    let price = money(r?.price)
+    const sizes = await cell(errors, () => readSizes(scope, r?.sizes))
+    const options = await cell(errors, () => readOptions(r?.options))
+    const old = itemByKey.get(itemKey(category, name))
+    // May laki: ang pinakamababa ang presyo, kaya pwedeng blangko ang Presyo
+    const finalSizes = sizes ?? old?.sizes ?? []
+    if (finalSizes.length && !Number.isNaN(price)) {
+      const low = lowestPrice(finalSizes)
+      if (price !== null && price !== low) warnings.push(`May laki ang item kaya ${show(low)} (pinakamababang laki) ang gagamiting presyo.`)
+      price = low
+    }
 
     if (!category) errors.push('Walang category.')
     else if (category.length > MAX_NAME) errors.push(`Hanggang ${MAX_NAME} letra lang ang category.`)
@@ -147,7 +199,6 @@ export async function importMenu (scope, body = {}) {
       else seen.set(k, row)
     }
 
-    const old = itemByKey.get(k)
     const set = {}
     if (old && !errors.length) {
       if (old.price !== price) { set.price = price; changes.push(`Presyo: ${show(old.price)} → ${show(price)}`) }
@@ -155,6 +206,19 @@ export async function importMenu (scope, body = {}) {
         if (prices[f] === undefined || prices[f] === (old.prices?.[f] ?? null)) continue
         set[`prices.${f}`] = prices[f]
         changes.push(`${label}: ${show(old.prices?.[f])} → ${show(prices[f])}`)
+      }
+      if (sizes && sizesText(sizes) !== sizesText(old.sizes)) {
+        // Kapareho ang pangalan ng laki: panatilihin ang _id at recipe
+        const before = new Map((old.sizes || []).map(s => [key(s.name), s]))
+        set.sizes = sizes.map(s => {
+          const o = before.get(key(s.name))
+          return o ? { ...s, _id: o._id, recipe: o.recipe } : { ...s, _id: new mongoose.Types.ObjectId() }
+        })
+        changes.push(`Mga Laki: ${sizesText(sizes) || 'wala'}`)
+      }
+      if (options && optionsText(options) !== optionsText(old.options)) {
+        set.options = options
+        changes.push(`Pagpipilian: ${optionsText(options) || 'wala'}`)
       }
       if (description && description !== old.description) { set.description = description; changes.push('Description') }
       if (available !== null && old.isAvailable !== available) { set.isAvailable = available; changes.push(`Available: ${onOff(available)}`) }
@@ -175,8 +239,8 @@ export async function importMenu (scope, body = {}) {
     }
     const status = errors.length ? 'error' : !old ? 'new' : !update ? 'skip' : changes.length ? 'update' : 'same'
     if (status === 'new' && !catByKey.has(key(category)) && !newCats.has(key(category))) newCats.set(key(category), category)
-    return { row, category, name, description, price, prices, available, trackStock, picks, old, set, status, errors, warnings, changes }
-  })
+    itemRows.push({ row, category, name, description, price, prices, sizes, options, available, trackStock, picks, old, set, status, errors, warnings, changes })
+  }
 
   const count = (rows, s) => rows.filter(r => r.status === s).length
   const tally = rows => ({ new: count(rows, 'new'), update: count(rows, 'update'), same: count(rows, 'same'), skip: count(rows, 'skip'), error: count(rows, 'error') })
@@ -222,6 +286,8 @@ export async function importMenu (scope, body = {}) {
       description: r.description,
       price: r.price,
       prices: r.prices,
+      sizes: r.sizes || [],
+      options: r.options || [],
       allowAddOns: r.picks !== false,
       addOns: r.picks ? ids(r.picks) : [],
       trackStock: r.trackStock ?? false,

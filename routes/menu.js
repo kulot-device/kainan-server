@@ -4,10 +4,11 @@ import Category from '../models/Category.js'
 import MenuItem from '../models/MenuItem.js'
 import AddOn from '../models/AddOn.js'
 import Branch from '../models/Branch.js'
-import InventoryItem from '../models/InventoryItem.js'
 import { knownShop, protect, requireRole, withBranch } from '../middleware/auth.js'
 import { badRequest, notFound, pick } from '../utils/http.js'
 import { importMenu } from '../utils/menuImport.js'
+import { cleanRecipe } from '../utils/recipe.js'
+import { cleanOptions, cleanSizes, lowestPrice } from '../utils/variants.js'
 
 const router = Router()
 router.use(protect, knownShop)
@@ -52,7 +53,13 @@ router.get('/pos', withBranch(), async (req, res) => {
         // natitirang servings (null = walang bilang)
         stock: i.stockAt(req.branchId),
         // presyo kada order type para sa branch na ito
-        prices: Object.fromEntries(orderTypes.map(t => [t, i.resolvePrice(req.branchId, t)]))
+        prices: Object.fromEntries(orderTypes.map(t => [t, i.resolvePrice(req.branchId, t)])),
+        sizes: i.sizes.map(z => ({
+          _id: z._id,
+          name: z.name,
+          prices: Object.fromEntries(orderTypes.map(t => [t, i.resolvePrice(req.branchId, t, z)]))
+        })),
+        options: i.options
       }))
   })
 })
@@ -101,27 +108,9 @@ router.delete('/categories/:id', OWNER, async (req, res) => {
 /* ------------------------------------------------------------------ */
 /* MENU ITEMS                                                          */
 /* ------------------------------------------------------------------ */
-const ITEM_FIELDS = ['name', 'description', 'category', 'price', 'prices', 'allowAddOns', 'addOns', 'isAvailable', 'sortOrder', 'trackStock', 'recipe']
+const ITEM_FIELDS = ['name', 'description', 'category', 'price', 'prices', 'allowAddOns', 'addOns', 'isAvailable', 'sortOrder', 'trackStock', 'recipe', 'sizes', 'options']
 
-/*
-| Linisin ang recipe: dapat galing sa parehong tenant ang mga sangkap.
-*/
-export async function cleanRecipe (scope, recipe) {
-  const list = (Array.isArray(recipe) ? recipe : [])
-    .filter(r => r && mongoose.isValidObjectId(r.item) && Number(r.quantity) > 0)
-  const ids = [...new Set(list.map(r => String(r.item)))]
-  if (ids.length > 30) throw badRequest('Masyadong maraming sangkap sa recipe.')
-  const rows = await InventoryItem.find({ ...scope, _id: { $in: ids } }).select('_id').lean()
-  const ok = new Set(rows.map(r => String(r._id)))
-  const merged = new Map()
-  for (const r of list) {
-    if (!ok.has(String(r.item))) throw badRequest('May sangkap sa recipe na hindi nahanap.')
-    merged.set(String(r.item), (merged.get(String(r.item)) || 0) + Number(r.quantity))
-  }
-  return [...merged].map(([item, quantity]) => ({ item, quantity }))
-}
-
-async function cleanItemData (req, data) {
+async function cleanItemData (req, data, item = null) {
   if (data.category !== undefined) {
     const ok = mongoose.isValidObjectId(data.category) &&
       await Category.exists({ _id: data.category, ...scope(req) })
@@ -133,6 +122,11 @@ async function cleanItemData (req, data) {
     data.addOns = rows.map(r => r._id)
   }
   if (data.recipe !== undefined) data.recipe = await cleanRecipe(scope(req), data.recipe)
+  if (data.sizes !== undefined) data.sizes = await cleanSizes(scope(req), data.sizes, item?.sizes)
+  if (data.options !== undefined) data.options = cleanOptions(data.options)
+  // May laki: ang pinakamababa ang batayang presyo, hindi ang ipinadala
+  const sizes = data.sizes ?? item?.sizes ?? []
+  if (sizes.length) data.price = lowestPrice(sizes)
   if (data.prices !== undefined) {
     const p = data.prices || {}
     const norm = v => (v === '' || v === null || v === undefined ? null : Number(v))
@@ -159,7 +153,7 @@ router.post('/items', OWNER, async (req, res) => {
 router.put('/items/:id', OWNER, async (req, res) => {
   const item = await MenuItem.findOne({ _id: req.params.id, ...scope(req) })
   if (!item) throw notFound('Hindi nahanap ang item.')
-  Object.assign(item, await cleanItemData(req, pick(req.body, ITEM_FIELDS)))
+  Object.assign(item, await cleanItemData(req, pick(req.body, ITEM_FIELDS), item))
   await item.save()
   res.json(item)
 })

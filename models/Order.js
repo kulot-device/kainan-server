@@ -11,9 +11,21 @@ const orderAddOnSchema = new mongoose.Schema(
   { _id: false }
 )
 
+const orderOptionSchema = new mongoose.Schema(
+  {
+    group: { type: String, required: true },
+    choice: { type: String, required: true },
+    price: { type: Number, default: 0, min: 0 }
+  },
+  { _id: false }
+)
+
 const orderItemSchema = new mongoose.Schema({
   menuItem: { type: mongoose.Schema.Types.ObjectId, ref: 'MenuItem', required: true },
+  // Kasama na ang laki sa pangalan, hal. "Iced Latte (16oz)"
   name: { type: String, required: true },
+  size: { type: mongoose.Schema.Types.ObjectId, default: null },
+  options: { type: [orderOptionSchema], default: [] },
   quantity: { type: Number, required: true, min: 1 },
   unitPrice: { type: Number, required: true, min: 0 },
   addOns: { type: [orderAddOnSchema], default: [] },

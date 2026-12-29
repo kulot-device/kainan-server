@@ -59,6 +59,8 @@ export async function applyPresetMenu (tenantId, businessType, { session, busine
       price: item.price,
       sortOrder: i,
       recipe: toRecipe(invPreset.recipes[item.name]),
+      sizes: (item.sizes || []).map(s => ({ ...s, recipe: toRecipe(invPreset.sizeRecipes?.[item.name]?.[s.name]) })),
+      options: item.options || [],
       trackStock: invPreset.trackStockCategories.includes(c.name),
       // `addOns: []` sa preset = walang add-ons
       allowAddOns: !(Array.isArray(item.addOns) && item.addOns.length === 0),

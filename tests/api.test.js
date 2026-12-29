@@ -64,12 +64,12 @@ const register = (over = {}) => api('POST', '/setup/register', {
   }
 })
 
-test('presets: lahat ng 7 business types, kainan ang default', async () => {
+test('presets: lahat ng 8 business types, kainan ang default', async () => {
   const { status, data } = await api('GET', '/setup/presets')
   assert.equal(status, 200)
   assert.equal(data.defaultType, 'kainan')
   assert.deepEqual(data.presets.map(p => p.key).sort(), [...BUSINESS_TYPES].sort())
-  assert.equal(BUSINESS_TYPES.length, 7)
+  assert.equal(BUSINESS_TYPES.length, 8)
 })
 
 test('register: bawat preset ay gumagawa ng tenant + branch + menu', async () => {
@@ -1457,4 +1457,141 @@ test('login: mungkahing store code', async () => {
   for (const q of ['...', '.*.*', '(((', '\\\\\\']) assert.deepEqual(await find(q), [], q)
   for (let i = 0; i < 6; i++) await register({ businessName: `Zyxkainan ${i}`, businessType: 'kainan' })
   assert.equal((await find('zyxk')).length, 5)
+})
+
+test('coffee shop: laki, pagpipilian, recipe, edit, offline, resibo ng presyo', async () => {
+  const { data: own } = await register({ businessName: 'Kape ni Ana', businessType: 'coffeeshop' })
+  const token = own.token
+  const branch = own.branches[0]._id
+  const call = (method, path, body) => api(method, path, { token, branch, body })
+  const menu = (await call('GET', '/menu/pos')).data
+  const latte = menu.items.find(i => i.name === 'Cafe Latte')
+  const water = menu.items.find(i => i.name === 'Bottled Water')
+  const shot = menu.addOns.find(a => a.name === 'Extra Shot')
+  assert.deepEqual(latte.sizes.map(s => [s.name, s.prices['Take-Out']]), [['12oz', 100], ['16oz', 120], ['22oz', 140]])
+  assert.deepEqual(latte.options.map(o => [o.name, o.required]), [['Timpla', true], ['Tamis', false]])
+  const [s12, s16, s22] = latte.sizes
+  const iced = [{ group: 'Timpla', choice: 'Iced' }, { group: 'Tamis', choice: '50%' }]
+  const order = (items, over = {}) => call('POST', '/orders', { orderType: 'Take-Out', items, payment: { method: 'Cash' }, ...over })
+  const line = (over = {}) => ({ menuItem: latte._id, quantity: 1, size: s16._id, options: iced, addOns: [], ...over })
+
+  // Kulang o maling pili
+  for (const [over, msg] of [
+    [{ size: undefined }, /laki/], [{ size: branch }, /mga laki/], [{ options: [] }, /Timpla/], [{ options: undefined }, /Timpla/],
+    [{ options: [{ group: 'Timpla', choice: 'Malamig' }] }, /I-refresh/], [{ options: [...iced, { group: 'Gatas', choice: 'Oat' }] }, /I-refresh/]
+  ]) {
+    const r = await order([line(over)])
+    assert.equal(r.status, 400, JSON.stringify(over))
+    assert.match(r.data.message, msg)
+  }
+
+  // Presyo, pangalan at sangkap ayon sa laki
+  let r = await order([line({ quantity: 2, addOns: [shot._id] }), line({ size: s22._id }), { menuItem: water._id, quantity: 1 }])
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  assert.equal(r.data.total, 2 * 150 + 140 + 25)
+  assert.equal(r.data.items[0].name, 'Cafe Latte (16oz)')
+  assert.deepEqual(r.data.items[0].options.map(o => o.choice), ['Iced', '50%'])
+  const stock = async () => Object.fromEntries((await call('GET', '/inventory/items')).data.map(i => [i.name, i]))
+  let inv = await stock()
+  assert.equal(inv['Coffee Beans'].quantity, -(3 * 0.018 + 2 * 0.009))
+  assert.equal(inv['Fresh Milk'].quantity, -(2 * 0.22 + 0.3))
+  assert.equal(inv['Baso 16oz + takip'].quantity, -2)
+  assert.equal(inv['Baso 22oz + takip'].quantity, -1)
+  assert.ok(inv['Baso 16oz + takip'].usedIn.includes('Cafe Latte'))
+  assert.equal((await call('DELETE', `/inventory/items/${inv['Baso 16oz + takip']._id}`)).status, 400)
+
+  // Edit: palitan ang laki; ang lumang app na walang size ay walang binabago
+  const o = r.data
+  const keep = o.items.map(i => ({ lineId: i._id, menuItem: i.menuItem, quantity: i.quantity, addOns: i.addOns.map(a => a.addOn) }))
+  r = await call('POST', `/orders/${o._id}/edit-preview`, { items: keep })
+  assert.equal(r.data.changes, '')
+  const swap = [{ ...keep[0], size: s12._id, options: iced }, keep[1], keep[2]]
+  r = await call('POST', `/orders/${o._id}/edit`, { items: swap, reason: 'maling laki' })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  assert.equal(r.data.total, o.total - 40)
+  assert.deepEqual(r.data.edits[0].after.items[0].addOns, ['Timpla: Iced', 'Tamis: 50%', 'Extra Shot'])
+  inv = await stock()
+  assert.equal(inv['Baso 16oz + takip'].quantity, 0)
+  assert.equal(inv['Baso 12oz + takip'].quantity, -2)
+  // Pagpipilian lang ang binago
+  const hot = r.data.items.map(i => ({ lineId: i._id, menuItem: i.menuItem, quantity: i.quantity, size: i.size, options: i.options, addOns: i.addOns.map(a => a.addOn) }))
+  hot[0].options = [{ group: 'Timpla', choice: 'Hot' }, { group: 'Tamis', choice: '50%' }]
+  r = await call('POST', `/orders/${o._id}/edit`, { items: hot, reason: 'mainit pala' })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  assert.match(r.data.edits[1].after.items[0].addOns[0], /Hot/)
+
+  // Reports: hiwalay ang bilang ng bawat laki
+  const rep = (await call('GET', '/reports/summary')).data
+  assert.ok((rep?.topItems || []).some(i => i.name === 'Cafe Latte (12oz)' && i.quantity === 2), JSON.stringify(rep?.topItems))
+
+  // Dagdag na presyo sa branch at order type: pareho sa lahat ng laki
+  const full = (await call('GET', '/menu/items')).data.find(i => i._id === latte._id)
+  assert.equal((await call('PUT', `/menu/items/${latte._id}`, { prices: { delivery: 115 } })).data.price, 100)
+  const priced = async () => (await call('GET', '/menu/pos')).data.items.find(i => i._id === latte._id).sizes.map(s => [s.prices['Take-Out'], s.prices.Delivery])
+  assert.deepEqual(await priced(), [[100, 115], [120, 135], [140, 155]])
+  await call('PUT', `/menu/items/${latte._id}/branch`, { price: 90 })
+  assert.deepEqual(await priced(), [[90, 90], [110, 110], [130, 130]])
+  await call('PUT', `/menu/items/${latte._id}/branch`, { price: null })
+
+  // I-save ulit: pareho ang _id ng laki; may bayad na pagpipilian
+  const sizes = full.sizes.map(s => ({ ...s, price: s.price + 10 }))
+  r = await call('PUT', `/menu/items/${latte._id}`, {
+    price: 1, sizes, options: [...full.options, { name: 'Gatas', choices: [{ name: 'Fresh' }, { name: 'Oat', price: 30 }] }]
+  })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  assert.equal(r.data.price, 110)
+  assert.deepEqual(r.data.sizes.map(s => s._id), full.sizes.map(s => s._id))
+  r = await order([line({ options: [...iced, { group: 'Gatas', choice: 'Oat' }] })])
+  assert.equal(r.data.total, 160)
+  for (const bad of [
+    { sizes: [{ name: 'A', price: 1 }, { name: 'a', price: 2 }] }, { sizes: [{ name: 'A', price: '' }] }, { sizes: [{ name: '', price: 1 }] },
+    { options: [{ name: 'X', choices: [] }] }, { options: [{ name: 'X;Y', choices: [{ name: 'a' }] }] }, { options: [{ name: 'X', choices: [{ name: 'a', price: -1 }] }] }
+  ]) assert.equal((await call('PUT', `/menu/items/${latte._id}`, bad)).status, 400, JSON.stringify(bad))
+
+  // Offline na benta bago nagbago ang menu: tinatanggap pa rin
+  const sold = (clientId, item, amount) => order([item], {
+    clientId, offlineCreatedAt: new Date().toISOString(), payment: undefined, payments: [{ method: 'Cash', amount }]
+  })
+  r = await sold('offline-kape-1', { menuItem: latte._id, quantity: 1 }, 110)
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  r = await sold('offline-kape-2', line({ options: [{ group: 'Dati', choice: 'Iba' }] }), 130)
+  assert.equal(r.status, 201, JSON.stringify(r.data))
+  assert.equal(r.data.items[0].options[0].choice, 'Iba')
+})
+
+test('menu import: mga laki at pagpipilian', async () => {
+  const { data: own } = await register({ businessName: 'Kape Import', withSampleMenu: false })
+  const token = own.token
+  const imp = (items, over = {}) => api('POST', '/menu/import', { token, body: { items, ...over } })
+  const get = async () => (await api('GET', '/menu/items', { token })).data[0]
+  const row = { row: 2, category: 'Kape', name: 'Latte', price: '', sizes: '12oz=100; 16oz=120', options: 'Timpla*: Hot, Iced; Gatas: Fresh, Oat=30' }
+
+  let r = await imp([
+    { ...row, name: 'A', sizes: '12oz' }, { ...row, name: 'B', sizes: '12oz=abc' }, { ...row, name: 'C', options: 'Hot, Iced' },
+    { ...row, name: 'D', sizes: '12oz=1; 12OZ=2' }, { ...row, name: 'E', sizes: '' }
+  ], { dryRun: true })
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  assert.equal(r.data.items.error, 5, JSON.stringify(r.data.rows))
+
+  r = await imp([row])
+  assert.equal(r.status, 200, JSON.stringify(r.data))
+  let item = await get()
+  assert.equal(item.price, 100)
+  assert.deepEqual(item.sizes.map(s => [s.name, s.price]), [['12oz', 100], ['16oz', 120]])
+  assert.deepEqual(item.options.map(o => [o.name, o.required, o.choices.map(c => c.price)]), [['Timpla', true, [0, 0]], ['Gatas', false, [0, 30]]])
+  assert.equal((await imp([row], { dryRun: true })).data.items.same, 1)
+
+  // Blangko = walang binago; bagong presyo = pareho ang _id ng laki
+  const ids = item.sizes.map(s => s._id)
+  r = await imp([{ ...row, price: 55, sizes: '', options: '' }], { dryRun: true })
+  assert.equal(r.data.items.same, 1)
+  assert.equal(r.data.rows[0].warnings.length, 1)
+  await imp([{ ...row, sizes: '12oz=95; 16oz=125; 22oz=150' }])
+  item = await get()
+  assert.equal(item.price, 95)
+  assert.deepEqual(item.sizes.slice(0, 2).map(s => s._id), ids)
+  assert.ok(item.sizes[2]._id)
+  await imp([{ ...row, price: 70, sizes: 'Wala', options: 'Wala' }])
+  item = await get()
+  assert.deepEqual([item.price, item.sizes.length, item.options.length], [70, 0, 0])
 })

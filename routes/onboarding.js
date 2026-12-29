@@ -33,7 +33,7 @@ router.get('/', withBranch(), async (req, res) => {
   const [staff, menuItems, recipes, employees, inventory, cashSessions, orders] = await Promise.all([
     req.user.role === 'Owner' ? User.countDocuments({ tenant: t, role: { $ne: 'Owner' } }) : 0,
     isAdmin ? MenuItem.countDocuments({ tenant: t, business: req.businessId }) : 0,
-    isAdmin ? MenuItem.countDocuments({ tenant: t, business: req.businessId, 'recipe.0': { $exists: true } }) : 0,
+    isAdmin ? MenuItem.countDocuments({ tenant: t, business: req.businessId, $or: [{ 'recipe.0': { $exists: true } }, { 'sizes.recipe.0': { $exists: true } }] }) : 0,
     isAdmin ? Employee.countDocuments({ tenant: t, branch: b, isActive: true }) : 0,
     isAdmin ? InventoryItem.countDocuments({ tenant: t, business: req.businessId, isActive: true }) : 0,
     CashSession.countDocuments({ tenant: t, branch: b }),

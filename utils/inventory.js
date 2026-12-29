@@ -97,16 +97,17 @@ export async function applyMovement ({
 |--------------------------------------------------------------------------
 | Recipe requirements ng mga order lines
 |--------------------------------------------------------------------------
-| Map<itemId, quantity> = Σ (recipe ng menu + recipe ng add-ons) × dami
+| Map<itemId, quantity> = Σ (recipe ng menu + ng laki + ng add-ons) × dami
 */
 export async function recipeRequirements (tenant, lines) {
   const menuIds = [...new Set(lines.map(l => String(l.menuItem)))]
   const addOnIds = [...new Set(lines.flatMap(l => l.addOns.map(a => String(a.addOn))).filter(Boolean))]
   const [menus, addOns] = await Promise.all([
-    MenuItem.find({ tenant, _id: { $in: menuIds } }).select('recipe').lean(),
+    MenuItem.find({ tenant, _id: { $in: menuIds } }).select('recipe sizes').lean(),
     addOnIds.length ? AddOn.find({ tenant, _id: { $in: addOnIds } }).select('recipe').lean() : []
   ])
   const menuRecipe = new Map(menus.map(m => [String(m._id), m.recipe || []]))
+  const sizeRecipe = new Map(menus.flatMap(m => (m.sizes || []).map(s => [String(s._id), s.recipe || []])))
   const addOnRecipe = new Map(addOns.map(a => [String(a._id), a.recipe || []]))
 
   const need = new Map()
@@ -118,6 +119,7 @@ export async function recipeRequirements (tenant, lines) {
   }
   for (const l of lines) {
     add(menuRecipe.get(String(l.menuItem)) || [], l.quantity)
+    if (l.size) add(sizeRecipe.get(String(l.size)) || [], l.quantity)
     for (const a of l.addOns) add(addOnRecipe.get(String(a.addOn)) || [], l.quantity)
   }
   return need

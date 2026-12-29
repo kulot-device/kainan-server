@@ -51,7 +51,7 @@ router.get('/items', ADMIN, withBranch(), async (req, res) => {
   const [items, levels, menus, addOns] = await Promise.all([
     InventoryItem.find({ tenant: req.tenantId, business: req.businessId }).sort({ category: 1, name: 1 }).lean(),
     StockLevel.find({ tenant: req.tenantId, branch: req.branchId }).lean(),
-    MenuItem.find({ tenant: req.tenantId, business: req.businessId, 'recipe.0': { $exists: true } }).select('name recipe').lean(),
+    MenuItem.find({ tenant: req.tenantId, business: req.businessId, $or: [{ 'recipe.0': { $exists: true } }, { 'sizes.recipe.0': { $exists: true } }] }).select('name recipe sizes').lean(),
     AddOn.find({ tenant: req.tenantId, business: req.businessId, 'recipe.0': { $exists: true } }).select('name recipe').lean()
   ])
   const levelMap = new Map(levels.map(l => [String(l.item), l]))
@@ -59,8 +59,8 @@ router.get('/items', ADMIN, withBranch(), async (req, res) => {
   // Saan ginagamit ang bawat sangkap
   const usedIn = new Map()
   for (const m of [...menus, ...addOns]) {
-    for (const r of m.recipe) {
-      const k = String(r.item)
+    const used = new Set([...(m.recipe || []), ...(m.sizes || []).flatMap(s => s.recipe || [])].map(r => String(r.item)))
+    for (const k of used) {
       if (!usedIn.has(k)) usedIn.set(k, [])
       usedIn.get(k).push(m.name)
     }
@@ -102,7 +102,7 @@ router.delete('/items/:id', OWNER, async (req, res) => {
   if (await InventoryTransaction.exists({ tenant: req.tenantId, item: item._id })) {
     throw badRequest('May history na ang item na ito. I-deactivate na lang.')
   }
-  const inRecipe = await MenuItem.exists({ tenant: req.tenantId, 'recipe.item': item._id }) ||
+  const inRecipe = await MenuItem.exists({ tenant: req.tenantId, $or: [{ 'recipe.item': item._id }, { 'sizes.recipe.item': item._id }] }) ||
     await AddOn.exists({ tenant: req.tenantId, 'recipe.item': item._id })
   if (inRecipe) throw badRequest('Ginagamit pa ito sa recipe. Tanggalin muna sa recipe.')
   await StockLevel.deleteMany({ tenant: req.tenantId, item: item._id })

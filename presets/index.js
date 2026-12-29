@@ -12,6 +12,9 @@
 |
 | Ang `addOns` sa isang menu item ay listahan ng add-on names na
 | pwedeng idagdag. Kapag wala, lahat ng add-ons ay pwede.
+|
+| `sizes` = [{ name, price }] at `options` = [{ name, required, choices }]
+| kung may laki at pagpipilian ang item (tingnan ang utils/variants.js).
 */
 
 const ALL_TYPES = ['Dine-In', 'Take-Out', 'Delivery']
@@ -34,6 +37,21 @@ const RICE = {
     { name: 'Garlic Rice', price: 25 }
   ]
 }
+
+/* ------------------------- Coffee shop ------------------------- */
+const choices = (...names) => names.map(name => ({ name, price: 0 }))
+const TIMPLA = { name: 'Timpla', required: true, choices: choices('Hot', 'Iced', 'Iced (konting yelo)') }
+const TAMIS = { name: 'Tamis', required: false, choices: choices('100%', '75%', '50%', '25%', '0%') }
+const YELO = { name: 'Yelo', required: false, choices: choices('Normal', 'Konti', 'Wala') }
+const CUPS = ['12oz', '16oz', '22oz']
+const COFFEE_ADDONS = ['Extra Shot', 'Oat Milk', 'Caramel Syrup', 'Vanilla Syrup', 'Whipped Cream']
+const drink = (name, [s, m, l], options, addOns) => ({
+  name,
+  price: s,
+  sizes: [s, m, l].map((price, i) => ({ name: CUPS[i], price })),
+  options,
+  ...(addOns ? { addOns } : {})
+})
 
 export const PRESETS = {
   kainan: {
@@ -436,6 +454,77 @@ export const PRESETS = {
   }
 }
 
+PRESETS.coffeeshop = {
+  label: 'Coffee Shop',
+  emoji: '☕',
+  description: 'Kape, milk tea at pastries. May laki (12, 16, 22oz), hot o iced, at tamis. Bayad muna sa counter.',
+  themeColor: '#6f4e37',
+  settings: {
+    payFirst: true,
+    useTables: false,
+    kitchenEnabled: true,
+    orderTypes: ['Take-Out', 'Dine-In', 'Delivery'],
+    defaultOrderType: 'Take-Out'
+  },
+  tableCount: 0,
+  addOns: [
+    { name: 'Extra Shot', price: 30 },
+    { name: 'Oat Milk', price: 35 },
+    { name: 'Caramel Syrup', price: 20 },
+    { name: 'Vanilla Syrup', price: 20 },
+    { name: 'Whipped Cream', price: 20 },
+    { name: 'Pearls', price: 15 },
+    { name: 'Nata', price: 15 }
+  ],
+  categories: [
+    {
+      name: 'Kape',
+      icon: '☕',
+      items: [
+        drink('Americano', [80, 95, 110], [TIMPLA], COFFEE_ADDONS),
+        drink('Cafe Latte', [100, 120, 140], [TIMPLA, TAMIS], COFFEE_ADDONS),
+        drink('Cappuccino', [100, 120, 140], [TIMPLA, TAMIS], COFFEE_ADDONS),
+        drink('Spanish Latte', [110, 130, 150], [TIMPLA, TAMIS], COFFEE_ADDONS),
+        drink('Caramel Macchiato', [120, 140, 160], [TIMPLA, TAMIS], COFFEE_ADDONS),
+        drink('Cafe Mocha', [120, 140, 160], [TIMPLA, TAMIS], COFFEE_ADDONS)
+      ]
+    },
+    {
+      name: 'Hindi Kape',
+      icon: '🍵',
+      items: [
+        drink('Matcha Latte', [120, 140, 160], [TIMPLA, TAMIS], ['Oat Milk', 'Vanilla Syrup', 'Whipped Cream']),
+        drink('Chocolate', [100, 120, 140], [TIMPLA, TAMIS], ['Oat Milk', 'Whipped Cream']),
+        drink('Strawberry Milk', [100, 120, 140], [TAMIS, YELO], ['Oat Milk', 'Whipped Cream', 'Nata'])
+      ]
+    },
+    {
+      name: 'Milk Tea',
+      icon: '🧋',
+      items: [
+        drink('Classic Milk Tea', [70, 85, 100], [TAMIS, YELO], ['Pearls', 'Nata', 'Whipped Cream']),
+        drink('Wintermelon Milk Tea', [75, 90, 105], [TAMIS, YELO], ['Pearls', 'Nata', 'Whipped Cream']),
+        drink('Okinawa Milk Tea', [80, 95, 110], [TAMIS, YELO], ['Pearls', 'Nata', 'Whipped Cream'])
+      ]
+    },
+    {
+      name: 'Pastries',
+      icon: '🥐',
+      items: [
+        { name: 'Butter Croissant', price: 85, addOns: [] },
+        { name: 'Chocolate Chip Cookie', price: 55, addOns: [] },
+        { name: 'Banana Bread', price: 60, addOns: [] },
+        { name: 'Cheesecake (slice)', price: 140, addOns: [] }
+      ]
+    },
+    {
+      name: 'Iba pa',
+      icon: '🥤',
+      items: [{ name: 'Bottled Water', price: 25, addOns: [] }]
+    }
+  ]
+}
+
 export const DEFAULT_BUSINESS_TYPE = 'kainan'
 
 // Ayos ng pagpapakita sa setup wizard (kainan muna dahil default)
@@ -446,7 +535,8 @@ export const BUSINESS_TYPES = [
   'lugawan',
   'tapsilogan',
   'paresan',
-  'burgeran'
+  'burgeran',
+  'coffeeshop'
 ]
 
 export function getPreset (type) {
@@ -484,6 +574,7 @@ export function presetSummaries () {
 | items: master list ng sangkap/packaging
 | recipes: { 'Pangalan ng Menu Item': { 'Sangkap': dami kada order } }
 | addOnRecipes: pareho, para sa add-ons
+| sizeRecipes: dagdag na sangkap ng bawat laki { 'Item': { '12oz': { 'Sangkap': dami } } }
 | trackStockCategories: mga category na bibilangin ang servings
 |   (hal. luto nang ulam sa karinderia). Walang limit hangga't hindi
 |   nilalagyan ng bilang ng Manager/Owner.
@@ -669,4 +760,59 @@ export const PRESET_INVENTORY = {
     },
     trackStockCategories: []
   }
+}
+
+/*
+| Coffee shop: ang kape at pulbos ay pareho sa lahat ng laki; ang gatas
+| at baso ay ayon sa laki.
+*/
+const cup = (size, milk) => ({ [`Baso ${size} + takip`]: 1, Straw: 1, ...(milk ? { 'Fresh Milk': milk } : {}) })
+const cups = (milk = [0, 0, 0]) => Object.fromEntries(CUPS.map((c, i) => [c, cup(c, milk[i])]))
+const LATTE = cups([0.15, 0.22, 0.3])
+
+PRESET_INVENTORY.coffeeshop = {
+  items: [inv('Coffee Beans', 'kg', 650, 1), inv('Fresh Milk', 'L', 95, 5), inv('Condensed Milk', 'can', 55, 5),
+    inv('Oat Milk', 'L', 180, 1), inv('Caramel Syrup', 'L', 380, 0.5), inv('Vanilla Syrup', 'L', 380, 0.5),
+    inv('Chocolate Powder', 'kg', 420, 0.5), inv('Matcha Powder', 'kg', 1800, 0.2), inv('Strawberry Syrup', 'L', 350, 0.5),
+    inv('Milk Tea Powder', 'kg', 320, 1), inv('Pearls', 'kg', 120, 1), inv('Nata', 'kg', 130, 1), inv('Whipped Cream', 'L', 320, 0.5),
+    WATER, ...CUPS.map((c, i) => inv(`Baso ${c} + takip`, 'pcs', [4, 5, 6][i], 100, 'Packaging')), inv('Straw', 'pcs', 0.5, 200, 'Packaging')],
+  recipes: {
+    'Bottled Water': { 'Bottled Water': 1 },
+    Americano: { 'Coffee Beans': 0.018 },
+    'Cafe Latte': { 'Coffee Beans': 0.018 },
+    Cappuccino: { 'Coffee Beans': 0.018 },
+    'Spanish Latte': { 'Coffee Beans': 0.018, 'Condensed Milk': 0.08 },
+    'Caramel Macchiato': { 'Coffee Beans': 0.018, 'Caramel Syrup': 0.02 },
+    'Cafe Mocha': { 'Coffee Beans': 0.018, 'Chocolate Powder': 0.02 },
+    'Matcha Latte': { 'Matcha Powder': 0.004 },
+    Chocolate: { 'Chocolate Powder': 0.03 },
+    'Strawberry Milk': { 'Strawberry Syrup': 0.03 },
+    'Classic Milk Tea': { 'Milk Tea Powder': 0.04 },
+    'Wintermelon Milk Tea': { 'Milk Tea Powder': 0.04 },
+    'Okinawa Milk Tea': { 'Milk Tea Powder': 0.04 }
+  },
+  sizeRecipes: {
+    Americano: cups(),
+    'Cafe Latte': LATTE,
+    Cappuccino: LATTE,
+    'Spanish Latte': LATTE,
+    'Caramel Macchiato': LATTE,
+    'Cafe Mocha': LATTE,
+    'Matcha Latte': LATTE,
+    Chocolate: LATTE,
+    'Strawberry Milk': LATTE,
+    'Classic Milk Tea': cups(),
+    'Wintermelon Milk Tea': cups(),
+    'Okinawa Milk Tea': cups()
+  },
+  addOnRecipes: {
+    'Extra Shot': { 'Coffee Beans': 0.009 },
+    'Oat Milk': { 'Oat Milk': 0.15 },
+    'Caramel Syrup': { 'Caramel Syrup': 0.015 },
+    'Vanilla Syrup': { 'Vanilla Syrup': 0.015 },
+    'Whipped Cream': { 'Whipped Cream': 0.03 },
+    Pearls: { Pearls: 0.04 },
+    Nata: { Nata: 0.04 }
+  },
+  trackStockCategories: []
 }

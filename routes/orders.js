@@ -12,6 +12,7 @@ import {
   recipeRequirements, assertIngredients, deductIngredients, restoreIngredients,
   syncIngredients, reservePortions, releasePortions
 } from '../utils/inventory.js'
+import { optionText, resolveChoices } from '../utils/variants.js'
 
 const router = Router()
 router.use(protect)
@@ -27,6 +28,8 @@ const SENIOR_PWD_RATE = 0.2
 /* ------------------------------------------------------------------ */
 /* HELPERS                                                              */
 /* ------------------------------------------------------------------ */
+
+const sumPrices = list => (list || []).reduce((s, x) => s + x.price, 0)
 
 /*
 | Buuin ang order lines mula sa request. Laging galing sa database
@@ -67,17 +70,20 @@ async function buildLines (req, rawItems, orderType, { offline = false } = {}) {
       return { addOn: a._id, name: a.name, price: a.price }
     })
 
-    const unitPrice = m.resolvePrice(req.branchId, orderType)
-    const addOnTotal = lineAddOns.reduce((s, a) => s + a.price, 0)
+    const { size, options } = resolveChoices(m, raw, { offline })
+    const unitPrice = m.resolvePrice(req.branchId, orderType, size)
+    const extras = sumPrices(options) + sumPrices(lineAddOns)
 
     return {
       menuItem: m._id,
-      name: m.name,
+      name: size ? `${m.name} (${size.name})` : m.name,
+      size: size?._id || null,
+      options,
       quantity,
       unitPrice,
       addOns: lineAddOns,
       notes: String(raw.notes || '').trim().slice(0, 200),
-      lineTotal: round2((unitPrice + addOnTotal) * quantity)
+      lineTotal: round2((unitPrice + extras) * quantity)
     }
   })
   return { lines, menuMap }
@@ -487,7 +493,7 @@ const netPaid = o => round2(
 
 function snapshot (o) {
   return {
-    items: o.items.map(i => ({ name: i.name, quantity: i.quantity, addOns: i.addOns.map(a => a.name), lineTotal: i.lineTotal })),
+    items: o.items.map(i => ({ name: i.name, quantity: i.quantity, addOns: [...(i.options || []).map(optionText), ...i.addOns.map(a => a.name)], lineTotal: i.lineTotal })),
     subtotal: o.subtotal,
     discount: o.discount?.amount || 0,
     total: o.total
@@ -507,9 +513,15 @@ const sameAddOns = (old, raw) =>
   JSON.stringify(old.addOns.map(a => String(a.addOn)).sort()) ===
   JSON.stringify((Array.isArray(raw) ? raw : []).map(String).sort())
 
+// Walang ipinadalang laki/pagpipilian (lumang app) = walang binago
+const sameChoices = (old, r) =>
+  (r.size === undefined || String(old.size || '') === String(r.size || '')) &&
+  (r.options === undefined || JSON.stringify((old.options || []).map(optionText).sort()) ===
+    JSON.stringify((Array.isArray(r.options) ? r.options : []).map(o => optionText(o || {})).sort()))
+
 /*
 | Buuin ang bagong listahan ng items. Ang linyang may `lineId` na hindi
-| binago ang item at add-ons ay nananatili sa orihinal na presyo; ang iba
+| binago ang item, laki, pagpipilian at add-ons ay nananatili sa orihinal na presyo; ang iba
 | ay kinukuwenta sa kasalukuyang presyo.
 */
 async function planEdit (req, order) {
@@ -528,14 +540,16 @@ async function planEdit (req, order) {
   const existing = new Map(order.items.map(i => [String(i._id), i]))
   const slots = raw.map(r => {
     const old = r.lineId && existing.get(String(r.lineId))
-    if (!old || String(old.menuItem) !== String(r.menuItem) || !sameAddOns(old, r.addOns)) return { raw: r }
+    if (!old || String(old.menuItem) !== String(r.menuItem) || !sameAddOns(old, r.addOns) || !sameChoices(old, r)) return { raw: r }
     const quantity = Math.floor(Number(r.quantity))
     if (!(quantity >= 1 && quantity <= 999)) throw badRequest(`Invalid na dami para sa ${old.name}.`)
-    const unit = old.unitPrice + old.addOns.reduce((s, a) => s + a.price, 0)
+    const unit = old.unitPrice + sumPrices(old.options) + sumPrices(old.addOns)
     return {
       kept: {
         menuItem: old.menuItem,
         name: old.name,
+        size: old.size || null,
+        options: (old.options || []).map(o => ({ group: o.group, choice: o.choice, price: o.price })),
         quantity,
         unitPrice: old.unitPrice,
         addOns: old.addOns.map(a => ({ addOn: a.addOn, name: a.name, price: a.price })),

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import { businessScoped, tenantScoped } from './plugins.js'
+import { round2 } from '../utils/http.js'
 
 const priceByTypeSchema = new mongoose.Schema(
   {
@@ -39,6 +40,25 @@ export const recipeLineSchema = new mongoose.Schema(
   { _id: false }
 )
 
+// Laki ng item (hal. 12oz, 16oz; o Regular, Special, Jumbo), may sariling presyo.
+// Ang `recipe` dito ay DAGDAG sa recipe ng item (hal. baso at gatas ng bawat laki).
+const sizeSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  price: { type: Number, required: true, min: 0 },
+  recipe: { type: [recipeLineSchema], default: [] }
+})
+
+// Pagpipilian: isa kada grupo (hal. Timpla: Hot o Iced; Tamis: 100%, 50%).
+// required = dapat pumili ang kahera; kung hindi, ang una ang nakapili na.
+const optionGroupSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    required: { type: Boolean, default: false },
+    choices: [{ _id: false, name: { type: String, required: true, trim: true }, price: { type: Number, default: 0, min: 0 } }]
+  },
+  { _id: false }
+)
+
 const menuItemSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
@@ -46,8 +66,12 @@ const menuItemSchema = new mongoose.Schema(
 
     category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true },
 
+    // Kapag may `sizes`, ito ang presyo ng pinakamababang laki
     price: { type: Number, required: true, min: 0 },
     prices: { type: priceByTypeSchema, default: () => ({}) },
+
+    sizes: { type: [sizeSchema], default: [] },
+    options: { type: [optionGroupSchema], default: [] },
 
     // false = walang add-ons ang item na ito (hal. drinks)
     allowAddOns: { type: Boolean, default: true },
@@ -77,8 +101,15 @@ const TYPE_KEY = { 'Dine-In': 'dineIn', 'Take-Out': 'takeOut', Delivery: 'delive
 /*
 | Tamang presyo base sa branch at order type.
 | Priority: branch override > per-order-type price > base price
+| Sa may laki: ang mga ito ay presyo ng pinakamababang laki, at pareho ang
+| dagdag ng ibang laki (hal. +₱20 ang 16oz sa kahit anong branch o order type).
 */
-menuItemSchema.methods.resolvePrice = function (branchId, orderType) {
+menuItemSchema.methods.resolvePrice = function (branchId, orderType, size = null) {
+  const base = this.basePrice(branchId, orderType)
+  return size ? Math.max(0, round2(base + size.price - this.price)) : base
+}
+
+menuItemSchema.methods.basePrice = function (branchId, orderType) {
   const override = this.branchOverrides.find(o => String(o.branch) === String(branchId))
   if (override && override.price !== null && override.price !== undefined) {
     return override.price
