@@ -96,7 +96,7 @@ router.post('/login', async (req, res) => {
   user.lastLoginAt = new Date()
   await user.save()
   await logActivity(req, { event: 'LOGIN', tenant: tenant._id, user: user._id, username, detail: user.role })
-  alertLogin(tenant, user)
+  alertLogin(tenant, user, req.get('user-agent'))
 
   res.json({ ...(await buildSession(user, tenant)), token: signToken(user) })
 })

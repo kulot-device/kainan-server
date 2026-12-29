@@ -10,6 +10,7 @@ import ActivityLog, { ACTIVITY_EVENTS, logActivity } from '../models/ActivityLog
 import Announcement, { ANNOUNCEMENT_TYPES } from '../models/Announcement.js'
 import { protectSuper, signImpersonationToken, IMPERSONATION_SECONDS } from '../middleware/auth.js'
 import { buildSession, publicSuperAdmin } from './auth.js'
+import { parseMessengerId } from '../utils/messenger.js'
 import { createTenantWithOwner, trialEnd } from './setup.js'
 import { HttpError, badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
@@ -68,7 +69,7 @@ router.get('/tenants', async (req, res) => {
   const q = str(req.query.q, 60)
   if (q) {
     const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
-    filter.$or = [{ name: rx }, { slug: rx }, { contactNumber: rx }, { email: rx }]
+    filter.$or = [{ name: rx }, { slug: rx }, { contactNumber: rx }, { messengerId: rx }, { email: rx }]
   }
   const tenants = await Tenant.find(filter).sort({ createdAt: -1 }).limit(500).lean()
   const ids = tenants.map(t => t._id)
@@ -126,6 +127,7 @@ router.get('/tenants', async (req, res) => {
       extraFee: t.extraFee || 0,
       limits: t.limits || { branches: 0, users: 0 },
       contactNumber: t.contactNumber || '',
+      messengerId: t.messengerId || '',
       email: t.email || '',
       notes: t.notes || '',
       rejectReason: t.rejectReason || '',
@@ -256,6 +258,7 @@ router.patch('/tenants/:id', async (req, res) => {
     }
   }
   if (b.contactNumber !== undefined) set('contactNumber', str(b.contactNumber, 40))
+  if (b.messengerId !== undefined) set('messengerId', parseMessengerId(b.messengerId))
   if (b.email !== undefined) set('email', str(b.email, 120))
   if (b.notes !== undefined) {
     const notes = str(b.notes, 1000)

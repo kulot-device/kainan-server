@@ -37,6 +37,14 @@ export function getVapid () {
   return vapidPromise
 }
 
+// "Chrome sa Android" mula sa User-Agent
+const deviceLabel = (ua = '') => {
+  const first = list => list.find(([rx]) => rx.test(ua))?.[1]
+  const os = first([[/Android/i, 'Android'], [/iPhone|iPad|iPod/i, 'iPhone/iPad'], [/Windows/i, 'Windows'], [/Mac OS X|Macintosh/i, 'Mac'], [/Linux/i, 'Linux']])
+  const br = first([[/Edg\//, 'Edge'], [/SamsungBrowser/, 'Samsung Internet'], [/FBAN|FBAV|FB_IAB/, 'Facebook app'], [/Chrome\/|CriOS/, 'Chrome'], [/Firefox\/|FxiOS/, 'Firefox'], [/Safari\//, 'Safari']])
+  return [br, os].filter(Boolean).join(' sa ') || 'di-kilalang device'
+}
+
 const timeNow = () => new Date().toLocaleTimeString('en-PH', {
   hour: 'numeric', minute: '2-digit', hour12: true, timeZone: process.env.APP_TIMEZONE || 'Asia/Manila'
 })
@@ -72,10 +80,11 @@ export async function notifySuperAdmins (kind, payload, { endpoint } = {}) {
 }
 
 // Fire-and-forget: hindi hinihintay ng request
-export function alertLogin (tenant, user) {
+export function alertLogin (tenant, user, userAgent) {
   notifySuperAdmins('logins', {
-    title: `🔑 ${tenant.name}`,
-    body: `${user.name || user.username} (${user.role}) nag-login · ${timeNow()}`,
+    title: `🔑 Login: ${tenant.name}`,
+    body: `${user.name && user.name !== user.username ? `${user.name} (${user.username})` : user.username} · ${user.role}\n${deviceLabel(userAgent)} · ${timeNow()}`,
+    tag: `login-${user._id}`, // kada user, para hindi matakpan ang login ng iba
     url: '/superadmin?tab=activity'
   })
 }
@@ -83,7 +92,7 @@ export function alertLogin (tenant, user) {
 export function alertRegistration (tenant, owner) {
   notifySuperAdmins('registrations', {
     title: `✨ Bagong registration: ${tenant.name}`,
-    body: `${[owner.name, tenant.contactNumber].filter(Boolean).join(' · ')} · ${timeNow()}. Hinihintay ang approval mo.`,
+    body: `${owner.name}${tenant.messengerId ? ` · Messenger: ${tenant.messengerId}` : ''}${tenant.contactNumber ? ` · ${tenant.contactNumber}` : ''}\nHinihintay ang approval mo · ${timeNow()}`,
     tag: `registration-${tenant._id}`,
     url: '/superadmin?tab=registrations'
   })

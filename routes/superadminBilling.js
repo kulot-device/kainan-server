@@ -7,6 +7,7 @@ import { logActivity } from '../models/ActivityLog.js'
 import { badRequest, notFound } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey, addDays } from '../utils/dates.js'
 import { dueInfo, extendedEnd } from '../utils/billing.js'
+import { normalizeMessengerId, isMessengerLinkable, messengerPageOf } from '../utils/messenger.js'
 import { publicPayTo } from './billing.js'
 
 /*
@@ -170,7 +171,8 @@ router.post('/', async (req, res) => {
 })
 
 // Kung saan magbabayad ang mga tindahan
-router.get('/settings', async (req, res) => res.json(publicPayTo(await getSetting('billing'))))
+const settingsOut = s => ({ ...publicPayTo(s), messengerPage: messengerPageOf(s) })
+router.get('/settings', async (req, res) => res.json(settingsOut(await getSetting('billing'))))
 
 router.put('/settings', async (req, res) => {
   const b = req.body || {}
@@ -178,6 +180,9 @@ router.put('/settings', async (req, res) => {
   for (const k of Object.keys(s)) if (k !== 'qrImage') s[k] = s[k].trim().slice(0, k === 'instructions' ? 600 : 80)
   if (s.qrImage && !/^data:image\/(png|jpeg|webp);base64,/.test(s.qrImage)) throw badRequest('PNG, JPG o WebP lang ang QR.')
   if (s.qrImage.length > 700_000) throw badRequest('Masyadong malaki ang QR image (hanggang ~500 KB).')
+  // Page kung saan magme-message ang bagong rehistro; blangko = walang Messenger na hakbang
+  s.messengerPage = b.messengerPage === undefined ? messengerPageOf(await getSetting('billing')) : normalizeMessengerId(b.messengerPage, { preferUsername: true })
+  if (s.messengerPage === null || (s.messengerPage && (!isMessengerLinkable(s.messengerPage) || s.messengerPage.startsWith('share/')))) throw badRequest('Facebook Page: ilagay ang username o link ng Page (hal. rdtsystemsph).')
   await setSetting('billing', s)
   await saLog(req, { event: 'TENANT_UPDATED', detail: 'Binago ang payment details ng billing' })
   res.json(s)

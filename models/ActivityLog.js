@@ -1,4 +1,5 @@
 import mongoose from 'mongoose'
+import { clientIp } from '../utils/rateLimit.js'
 
 /*
 | Talaan ng platform: login ng tenant users at Super Admin, maling login,
@@ -34,7 +35,7 @@ activityLogSchema.index({ event: 1, at: -1 })
 const ActivityLog = mongoose.model('ActivityLog', activityLogSchema)
 
 export const clientInfo = req => ({
-  ip: String(req.ip || '').slice(0, 64),
+  ip: clientIp(req),
   userAgent: String(req.get?.('user-agent') || '').slice(0, 300)
 })
 

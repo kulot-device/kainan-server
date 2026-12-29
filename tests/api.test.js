@@ -13,6 +13,7 @@ let mongo, server, base
 
 before(async () => {
   process.env.JWT_SECRET = 'test-secret'
+  process.env.REGISTER_RATE_LIMIT = '1000'
   mongo = await MongoMemoryServer.create()
   await mongoose.connect(mongo.getUri())
   await mongoose.connection.syncIndexes()
@@ -60,6 +61,7 @@ const submitRegistration = (over = {}) => api('POST', '/setup/register', {
     businessName: 'Test Kainan',
     username: 'owner',
     password: 'secret123',
+    messengerId: 'Juan Dela Cruz',
     ...over
   }
 })
@@ -122,6 +124,29 @@ test('registration: Pending muna, approve/reject ng Super Admin', async () => {
   assert.equal(t.status, 'Pending')
   assert.equal(t.trialEndsAt, null)
   assert.equal(t.contactNumber, '0917 000 0000')
+
+  // Gaya ng Retail at LPG: kailangan ang Messenger, 8 letra ang password, may Page na sinusulatan
+  assert.equal(t.messengerId, 'Juan Dela Cruz')
+  assert.match((await submitRegistration({ businessName: 'Walang Msgr', messengerId: '' })).data.message, /Messenger/)
+  assert.equal((await submitRegistration({ businessName: 'Email Msgr', messengerId: 'juan@email.com' })).status, 400)
+  assert.equal((await submitRegistration({ businessName: 'Ikli Kainan', password: 'abc1234' })).status, 400)
+  const link = await submitRegistration({ businessName: 'Link Kainan', messengerId: 'https://facebook.com/Juan.DelaCruz?x=1' })
+  assert.equal(link.status, 201)
+  assert.equal((await find('link-kainan')).messengerId, 'juan.delacruz')
+  const page = async () => (await api('GET', '/setup/register-info')).data.messengerPage
+  const setPage = messengerPage => api('PUT', '/superadmin/billing/settings', { token: sa, body: { gcashName: 'RDT', messengerPage } })
+  assert.equal(await page(), 'rdtsystemsph')
+  assert.equal((await setPage('m.me/IbangPage')).status, 200)
+  assert.equal(await page(), 'ibangpage')
+  assert.equal((await setPage('hindi page!')).status, 400)
+  assert.equal((await setPage(undefined)).data.messengerPage, 'ibangpage') // hindi nabubura ng lumang client
+  assert.equal((await setPage('')).status, 200)
+  assert.equal(await page(), '')
+
+  // Limit kada IP
+  process.env.REGISTER_RATE_LIMIT = '1'
+  assert.equal((await submitRegistration({ businessName: 'Sobra Na' })).status, 429)
+  process.env.REGISTER_RATE_LIMIT = '1000'
 
   // Tamang password: sasabihing naghihintay. Maling password: karaniwang mensahe lang.
   const wait = await login('hintay-kainan')
@@ -1127,7 +1152,7 @@ test('billing: bayad ng Owner, verify/reject/record ng SA, paalala, push alerts'
   assert.ok(sent.some(s => s.title.includes('Bagong registration: Bayad Kainan') && s.url.includes('tab=registrations')))
   const oTok = (await login(slug, 'bayadowner', 'secret123')).data.token
   await tick()
-  assert.ok(sent.some(s => s.tag === 'logins' && s.body.includes('nag-login')))
+  assert.ok(sent.some(s => s.tag.startsWith('login-') && s.title === '🔑 Login: Bayad Kainan'))
 
   // Billing ng Owner (Trial, 30 araw)
   r = await api('GET', '/billing', { token: oTok })

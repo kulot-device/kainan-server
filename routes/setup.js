@@ -11,6 +11,9 @@ import { applyPresetMenu } from '../utils/applyPreset.js'
 import { badRequest, slugify } from '../utils/http.js'
 import { logActivity } from '../models/ActivityLog.js'
 import { alertRegistration } from '../utils/push.js'
+import { getSetting } from '../models/PlatformSetting.js'
+import { parseMessengerId, messengerPageOf } from '../utils/messenger.js'
+import { rateLimit } from '../utils/rateLimit.js'
 import { toBusinessDate, addDays } from '../utils/dates.js'
 
 const router = Router()
@@ -22,7 +25,16 @@ router.get('/presets', (req, res) => {
   res.json({ defaultType: DEFAULT_BUSINESS_TYPE, presets: presetSummaries() })
 })
 
-router.get('/slug-available', async (req, res) => {
+const registerLimit = rateLimit({ name: 'register', windowMs: 60 * 60 * 1000, limit: () => Number(process.env.REGISTER_RATE_LIMIT) || 5 })
+const slugLimit = rateLimit({ name: 'slug', windowMs: 60 * 1000, limit: () => Number(process.env.SLUG_RATE_LIMIT) || 30 })
+
+// Facebook Page na sinusulatan pagka-register; blangko = walang Messenger na hakbang
+router.get('/register-info', async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  res.json({ messengerPage: messengerPageOf(await getSetting('billing')) })
+})
+
+router.get('/slug-available', slugLimit, async (req, res) => {
   const slug = slugify(req.query.slug)
   if (!SLUG_RE.test(slug) || RESERVED.has(slug)) {
     return res.json({ slug, available: false, reason: 'invalid' })
@@ -39,8 +51,9 @@ router.get('/slug-available', async (req, res) => {
 | at (opsyonal) sample menu base sa napiling business type.
 | Pending muna ito: hindi makakapag-login hangga't hindi ina-approve ng Super Admin.
 */
-router.post('/register', async (req, res) => {
-  const { tenant, owner, seeded } = await createTenantWithOwner(req.body || {}, { status: 'Pending' })
+router.post('/register', registerLimit, async (req, res) => {
+  if (String(req.body?.password || '').length < 8) throw badRequest('Ang password ay dapat 8 characters pataas.')
+  const { tenant, owner, seeded } = await createTenantWithOwner(req.body || {}, { status: 'Pending', messengerRequired: true })
   await logActivity(req, { event: 'REGISTERED', tenant: tenant._id, user: owner._id, username: owner.username, detail: tenant.slug })
   alertRegistration(tenant, owner)
   res.status(201).json({ pending: true, tenant: { name: tenant.name, slug: tenant.slug }, seeded })
@@ -53,7 +66,7 @@ export const trialEnd = () => addDays(toBusinessDate(), TRIAL_DAYS)
 | Gumagawa ng Tenant + unang Branch + Owner (+ sample menu).
 | Ginagamit ng Setup page at ng Super Admin.
 */
-export async function createTenantWithOwner (b, { status = 'Trial', plan = 'Trial' } = {}) {
+export async function createTenantWithOwner (b, { status = 'Trial', plan = 'Trial', messengerRequired = false } = {}) {
 
   const businessType = BUSINESS_TYPES.includes(b.businessType) ? b.businessType : DEFAULT_BUSINESS_TYPE
   const preset = getPreset(businessType)
@@ -74,6 +87,8 @@ export async function createTenantWithOwner (b, { status = 'Trial', plan = 'Tria
     throw badRequest('Username: 3–32 characters (letters, numbers, . _ -).')
   }
   if (password.length < 6) throw badRequest('Ang password ay dapat 6 characters pataas.')
+
+  const messengerId = parseMessengerId(b.messengerId, { required: messengerRequired })
 
   const branchName = String(b.branchName || 'Main Branch').trim() || 'Main Branch'
 
@@ -101,6 +116,7 @@ export async function createTenantWithOwner (b, { status = 'Trial', plan = 'Tria
       plan,
       trialEndsAt: status === 'Trial' ? trialEnd() : null,
       contactNumber: String(b.contactNumber || '').trim().slice(0, 40),
+      messengerId,
       email: String(b.email || '').trim().slice(0, 120),
       name,
       slug,

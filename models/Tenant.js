@@ -104,6 +104,8 @@ const tenantSchema = new mongoose.Schema(
       users: { type: Number, default: 0, min: 0 }
     },
     contactNumber: { type: String, default: '', trim: true, maxlength: 40 },
+    // Pangalan, username, numero o share link sa Messenger: dito kinakausap ang may-ari
+    messengerId: { type: String, default: '', trim: true, maxlength: 60 },
     email: { type: String, default: '', trim: true, maxlength: 120 },
     notes: { type: String, default: '', maxlength: 1000 },
     // Mensaheng hindi maisasara ng tenant hangga't hindi tinatanggal ng Super Admin
