@@ -2,6 +2,7 @@ import 'dotenv/config'
 import mongoose from 'mongoose'
 import { createApp } from './app.js'
 import { startUsageFlush } from './utils/usage.js'
+import { startKeepAwake } from './utils/keepAwake.js'
 import { upgradeIndexes } from './utils/indexes.js'
 
 if (!process.env.JWT_SECRET) {
@@ -26,4 +27,5 @@ if (process.env.RENDER || process.env.NODE_ENV === 'production') startUsageFlush
 
 createApp().listen(PORT, () => {
   console.log(`🍽️  Kainan API running on http://localhost:${PORT}`)
+  startKeepAwake()
 })
