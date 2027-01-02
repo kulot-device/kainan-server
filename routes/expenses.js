@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
 import Expense from '../models/Expense.js'
+import EmployeeAdvance, { salaryCategory } from '../models/EmployeeAdvance.js'
 import { protect, requireRole, withBranch } from '../middleware/auth.js'
 import { badRequest, notFound, pick, round2 } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
@@ -29,7 +30,17 @@ router.get('/', requireRole('Owner', 'Manager', 'Cashier'), withBranch(), async 
   const to = isValidDateKey(req.query.to) ? req.query.to : from
   // Cashier: ngayong araw lang
   filter.date = req.user.role === 'Cashier' ? toBusinessDate() : { $gte: from, $lte: to }
-  res.json(await Expense.find(filter).sort({ date: -1, createdAt: -1 }).populate('recordedBy', 'name username').lean())
+  const list = await Expense.find(filter).sort({ date: -1, createdAt: -1 }).populate('recordedBy', 'name username').lean()
+  if (req.user.role === 'Cashier') return res.json(list)
+
+  // Kaltas sa cash advance: bahagi ng sahod na naunang naibigay. Sa Cash Advance ito binabago.
+  const cuts = await EmployeeAdvance.find({ ...filter, source: 'Salary' })
+    .populate('employee', 'name').populate('recordedBy', 'name username').lean()
+  const category = salaryCategory(req.settings)
+  res.json([...list, ...cuts.map(c => ({
+    _id: c._id, description: `Kaltas sa cash advance: ${c.employee?.name || '—'}`, category, amount: c.amount, quantity: 1, unit: '',
+    date: c.date, paidFrom: 'Advance', remarks: c.remarks, recordedBy: c.recordedBy, createdAt: c.createdAt
+  }))].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt))
 })
 
 router.post('/', requireRole('Owner', 'Manager', 'Cashier'), withBranch(), async (req, res) => {

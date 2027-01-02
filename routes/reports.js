@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import Order from '../models/Order.js'
 import Expense from '../models/Expense.js'
+import EmployeeAdvance, { salaryCategory } from '../models/EmployeeAdvance.js'
 import Branch from '../models/Branch.js'
 import Business from '../models/Business.js'
 import InventoryTransaction from '../models/InventoryTransaction.js'
@@ -86,7 +87,7 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
     }
   ])
 
-  const [voids, unpaid, expenseRows, branches, costRows, cashRows, ownerMoves, ownerExpenses] = await Promise.all([
+  const [voids, unpaid, expenseRows, branches, costRows, cashRows, ownerMoves, ownerExpenses, advances] = await Promise.all([
     Order.aggregate([
       { $match: { ...base, status: 'Void' } },
       { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: '$total' } } }
@@ -133,7 +134,9 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
     CashMovement.find({ tenant: req.tenantId, branch: { $in: req.branchIds }, businessDate: { $gte: from, $lte: to }, owner: true })
       .select('businessDate direction method amount reason branch').lean(),
     Expense.find({ tenant: req.tenantId, branch: { $in: req.branchIds }, date: { $gte: from, $lte: to }, paidFrom: 'Owner' })
-      .select('date description amount branch').lean()
+      .select('date description amount branch').lean(),
+    EmployeeAdvance.find({ tenant: req.tenantId, branch: { $in: req.branchIds }, date: { $gte: from, $lte: to } })
+      .select('date kind source amount branch employee').populate('employee', 'name').lean()
   ])
 
   let foodCost = 0
@@ -187,6 +190,15 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
       expenseRows.push({ _id: { category: e.category, paidFrom: 'Imported', date: h.date, branch: h.branch }, amount: e.amount })
     }
   }
+
+  // Cash advance: utang ang ibinigay (hindi gastos); nagiging gastos na sahod kapag ikinaltas.
+  // Pagkatapos ng historical, para hindi matakpan ng kaltas ang na-import na araw.
+  const salary = salaryCategory(req.settings)
+  for (const a of advances) {
+    if (a.source === 'Salary') expenseRows.push({ _id: { category: salary, paidFrom: 'Advance', date: a.date, branch: a.branch }, amount: a.amount })
+  }
+  const advanceSum = f => round2(advances.reduce((s, a) => s + (f(a) ? a.amount : 0), 0))
+
   historical.sales = round2(historical.sales)
   historical.expenses = round2(historical.expenses)
   facet.topItems.sort((a, b) => b.quantity - a.quantity || b.sales - a.sales)
@@ -228,7 +240,8 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
 
   const ownerRecords = [
     ...ownerMoves.map(m => ({ kind: m.direction === 'IN' ? 'in' : 'out', date: m.businessDate, label: m.reason, method: m.method, amount: m.amount, branch: branchName.get(String(m.branch)) })),
-    ...ownerExpenses.map(e => ({ kind: 'expense', date: e.date, label: e.description, method: '', amount: e.amount, branch: branchName.get(String(e.branch)) }))
+    ...ownerExpenses.map(e => ({ kind: 'expense', date: e.date, label: e.description, method: '', amount: e.amount, branch: branchName.get(String(e.branch)) })),
+    ...advances.filter(a => a.source === 'Owner').map(a => ({ kind: 'in', date: a.date, label: `Cash advance ni ${a.employee?.name || '—'}`, method: '', amount: a.amount, branch: branchName.get(String(a.branch)) }))
   ].sort((a, b) => b.date.localeCompare(a.date))
   const ownerSum = kind => round2(ownerRecords.reduce((s, r) => s + (r.kind === kind ? r.amount : 0), 0))
   const owner = { expenses: ownerSum('expense'), in: ownerSum('in'), out: ownerSum('out') }
@@ -287,6 +300,11 @@ router.get('/summary', withBranch({ allowAll: true }), async (req, res) => {
     },
     profit: round2(t.net - expTotal),
     owner,
+    advances: {
+      given: advanceSum(a => a.kind === 'Advance' && a.source !== 'Old'),
+      deducted: advanceSum(a => a.source === 'Salary'),
+      paid: advanceSum(a => a.kind === 'Payment' && a.source === 'Store')
+    },
     // Galing sa inventory recipes (0 kapag walang recipe)
     foodCost: round2(Math.max(0, foodCost)),
     wastage: round2(wastage),

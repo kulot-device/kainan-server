@@ -1736,3 +1736,117 @@ test('menu import: mga laki at pagpipilian', async () => {
   item = await get()
   assert.deepEqual([item.price, item.sizes.length, item.options.length], [70, 0, 0])
 })
+
+test('cash advance: kaha, bayad, kaltas sa sahod, gastos at limitasyon ng role', async () => {
+  const reg = await register({ businessName: 'Bale Kainan', businessType: 'kainan' })
+  const { token } = reg.data
+  const main = reg.data.branches[0]._id
+  const b2 = (await addBranch(token, { name: 'Branch Dos' })).data._id
+  for (const [username, role, br] of [['kahera', 'Cashier', main], ['mgr2', 'Manager', b2]]) {
+    await api('POST', '/users', { token, body: { username, password: 'secret123', role, branches: [br] } })
+  }
+  const login = u => api('POST', '/auth/login', { body: { store: 'bale-kainan', username: u, password: 'secret123' } }).then(r => r.data.token)
+  const cTok = await login('kahera')
+  const m2Tok = await login('mgr2')
+  const mk = body => api('POST', '/employees', { token, body }).then(r => r.data)
+  const ana = await mk({ name: 'Ana', branch: main, dailyRate: 600 })
+  const ben = await mk({ name: 'Ben', branch: main })
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+  const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+
+  const add = (body, t = token, branch = main) => api('POST', '/advances', { token: t, branch, body: { employee: ana._id, kind: 'Advance', ...body } })
+  const pay = (body, t, branch) => add({ kind: 'Payment', ...body }, t, branch)
+  const list = (t = token, branch = main, q = `?from=${yesterday}`) => api('GET', `/advances${q}`, { token: t, branch }).then(r => r.data)
+  const bal = async (e = ana) => (await list()).employees.find(x => x._id === e._id).balance
+  const kaha = async () => (await api('GET', '/cash/ledger', { token, branch: main })).data
+
+  await api('POST', '/cash/open', { token, branch: main, body: { openingCash: 1000 } })
+
+  // Mga hindi tinatanggap
+  for (const bad of [{ amount: 0 }, { amount: -5 }, { amount: 'x' }, { amount: 5, kind: 'Iba' }, { amount: 5, kind: 'constructor' }, { amount: 5, source: 'Salary' },
+    { amount: 5, method: 'Bitcoin' }, { amount: 5, date: '2999-01-01' }, { amount: 5, employee: 'x' }]) {
+    assert.equal((await add(bad)).status, 400, JSON.stringify(bad))
+  }
+  assert.equal((await pay({ amount: 5 })).status, 400) // walang utang
+
+  // Cashier: galing sa kaha, ngayong araw lang, walang nakikitang utang
+  const first = await add({ amount: 300, remarks: 'Pang-gamot' }, cTok)
+  assert.equal(first.status, 201, JSON.stringify(first.data))
+  assert.equal(first.data.balance, undefined)
+  assert.equal((await add({ amount: 5, date: yesterday }, cTok)).status, 400)
+  assert.equal((await add({ amount: 5, source: 'Old' }, cTok)).status, 403)
+  assert.equal((await pay({ amount: 5, source: 'Salary' }, cTok)).status, 403)
+  const cView = await list(cTok)
+  assert.equal(cView.rows.length, 1)
+  assert.ok(cView.employees.every(e => e.balance === undefined))
+  assert.equal(cView.totals.outstanding, undefined)
+  assert.equal((await api('DELETE', `/advances/${first.data._id}`, { token: cTok, branch: main })).status, 403)
+  // Ibang branch at ibang tindahan
+  assert.equal((await add({ amount: 5 }, cTok, b2)).status, 403)
+  assert.equal((await pay({ amount: 5, source: 'Salary' }, m2Tok, b2)).status, 403)
+  assert.equal((await api('DELETE', `/advances/${first.data._id}`, { token: m2Tok, branch: b2 })).status, 404)
+  const other = (await register({ businessName: 'Ibang Bale' })).data
+  assert.equal((await add({ amount: 5 }, other.token, other.branches[0]._id)).status, 404)
+
+  // E-wallet, may-ari at dating utang: hindi bawas sa cash
+  await add({ amount: 200, method: 'GCash' })
+  await add({ amount: 100, source: 'Owner' })
+  await add({ amount: 400, source: 'Old', date: yesterday })
+  assert.equal(await bal(), 1000)
+  let k = await kaha()
+  assert.deepEqual([k.summary.advanceOut, k.summary.advanceIn, k.summary.expected], [300, 0, 700])
+  assert.equal(k.wallets.find(w => w.method === 'GCash').net, -200)
+  assert.equal(k.timeline.filter(t => t.kind === 'Advance').length, 2)
+
+  // Ibinalik sa kaha (Cashier), kaltas sa sahod (Owner)
+  assert.equal((await pay({ amount: 50 }, cTok)).status, 201)
+  assert.equal((await pay({ amount: 951 })).status, 400)
+  const cut = await pay({ amount: 450, source: 'Salary' })
+  assert.equal(cut.data.balance, 500)
+  k = await kaha()
+  assert.equal(k.summary.expected, 750) // walang galaw ang kaltas
+  // Sabay-sabay na bayad: hindi bababa sa zero ang utang
+  const race = await Promise.all([1, 2, 3].map(() => pay({ amount: 300, source: 'Salary' })))
+  assert.ok(race.filter(r => r.status === 201).length <= 1)
+  assert.ok(await bal() >= 0)
+  for (const r of race) if (r.status === 201) await api('DELETE', `/advances/${r.data._id}`, { token })
+  assert.equal(await bal(), 500)
+
+  // Ang kaltas lang ang gastos
+  await api('PUT', '/attendance', { token, branch: main, body: { entries: [{ employee: ana._id, status: 'Present' }] } })
+  const rep = (await api('GET', `/reports/summary?from=${yesterday}&to=${today}`, { token, branch: main })).data
+  assert.deepEqual([rep.expenses.total, rep.expenses.fromStore, rep.profit, rep.owner.in], [450, 0, -450, 100])
+  assert.deepEqual(rep.expenses.byCategory, [{ category: 'Sahod', amount: 450 }])
+  assert.deepEqual(rep.advances, { given: 600, deducted: 450, paid: 50 })
+  const exp = (await api('GET', '/expenses', { token, branch: main })).data
+  assert.deepEqual(exp.map(e => [e.paidFrom, e.amount]), [['Advance', 450]])
+  assert.equal((await api('GET', '/expenses', { token: cTok, branch: main })).data.length, 0)
+  const row = (await api('GET', '/attendance/summary', { token, branch: main })).data.rows.find(r => r.employee.name === 'Ana')
+  assert.deepEqual([row.estimatedPay, row.deducted, row.netPay, row.advanceBalance], [600, 450, 150, 500])
+
+  // Sarado ang kaha: bawal ang cash, pwede ang kaltas
+  const expected = (await kaha()).summary.expected
+  await api('POST', '/cash/close', { token, branch: main, body: { countedCash: expected } })
+  assert.equal((await add({ amount: 5 })).status, 400)
+  assert.equal((await api('DELETE', `/advances/${first.data._id}`, { token })).status, 400)
+  const last = await pay({ amount: 500, source: 'Salary' })
+  assert.equal(last.data.balance, 0)
+  await api('POST', '/cash/reopen', { token, branch: main, body: {} })
+  // Hindi mabubura ang advance na nabayaran na
+  assert.equal((await api('DELETE', `/advances/${first.data._id}`, { token })).status, 400)
+  assert.equal((await api('DELETE', `/advances/${last.data._id}`, { token })).status, 200)
+  assert.equal((await api('DELETE', `/advances/${first.data._id}`, { token })).status, 200)
+  assert.equal(await bal(), 200)
+  assert.equal((await kaha()).summary.expected, 1050)
+  const logs = (await api('GET', '/audit?action=advance.delete', { token, branch: main })).data.logs
+  assert.equal(logs.filter(l => l.amount === 300).length, 1)
+
+  // Empleyadong may advance: hindi mabubura; kapag umalis na, makikita pa rin ang utang at pwedeng magbayad
+  await add({ employee: ben._id, amount: 80 })
+  assert.equal((await api('DELETE', `/employees/${ben._id}`, { token })).status, 400)
+  await api('PUT', `/employees/${ben._id}`, { token, body: { isActive: false } })
+  assert.equal(await bal(ben), 80)
+  assert.equal((await add({ employee: ben._id, amount: 5 })).status, 400)
+  assert.equal((await pay({ employee: ben._id, amount: 80 })).status, 201)
+  assert.ok(!(await list()).employees.some(e => e._id === ben._id))
+})

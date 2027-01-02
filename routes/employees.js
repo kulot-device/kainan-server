@@ -2,6 +2,7 @@ import { Router } from 'express'
 import mongoose from 'mongoose'
 import Employee from '../models/Employee.js'
 import Attendance, { ATTENDANCE_STATUSES, PAY_DAYS } from '../models/Attendance.js'
+import EmployeeAdvance, { advanceBalances } from '../models/EmployeeAdvance.js'
 import { protect, requireRole, withBranch, accessibleBranchIds } from '../middleware/auth.js'
 import { badRequest, notFound, forbidden, round2 } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
@@ -75,6 +76,9 @@ employeesRouter.delete('/:id', async (req, res) => {
   const e = await findOwnEmployee(req)
   if (await Attendance.exists({ tenant: req.tenantId, employee: e._id })) {
     throw badRequest('May attendance na ang empleyadong ito. I-deactivate na lang.')
+  }
+  if (await EmployeeAdvance.exists({ tenant: req.tenantId, employee: e._id })) {
+    throw badRequest('May record ng cash advance ang empleyadong ito. I-deactivate na lang.')
   }
   await e.deleteOne()
   res.json({ ok: true })
@@ -184,7 +188,8 @@ attendanceRouter.put('/', POS_ROLES, withBranch(), async (req, res) => {
 
 /*
 | GET /attendance/summary?from&to (Owner/Manager, ?branch=all ok)
-| Bilang kada status, araw ng sahod, OT hours at tantiyang sahod.
+| Bilang kada status, araw ng sahod, OT hours, tantiyang sahod, at ang
+| kaltas sa cash advance na naitala sa range (netPay = tantiya − kaltas).
 */
 attendanceRouter.get('/summary', requireRole('Owner', 'Manager'), withBranch({ allowAll: true }), async (req, res) => {
   const to = isValidDateKey(req.query.to) ? req.query.to : toBusinessDate()
@@ -194,9 +199,14 @@ attendanceRouter.get('/summary', requireRole('Owner', 'Manager'), withBranch({ a
   const records = await Attendance.find({
     tenant: req.tenantId, branch: { $in: req.branchIds }, date: { $gte: from, $lte: to }
   }).lean()
+  const deductions = await EmployeeAdvance.aggregate([
+    { $match: { tenant: req.tenantId, branch: { $in: req.branchIds }, source: 'Salary', date: { $gte: from, $lte: to } } },
+    { $group: { _id: '$employee', amount: { $sum: '$amount' } } }
+  ])
+  const deducted = new Map(deductions.map(d => [String(d._id), d.amount]))
   const employees = await Employee.find({
     tenant: req.tenantId,
-    $or: [{ branch: { $in: req.branchIds }, isActive: true }, { _id: { $in: records.map(r => r.employee) } }]
+    $or: [{ branch: { $in: req.branchIds }, isActive: true }, { _id: { $in: [...records.map(r => r.employee), ...deductions.map(d => d._id)] } }]
   }).populate('branch', 'name').sort({ name: 1 }).collation({ locale: 'en', numericOrdering: true }).lean()
 
   const rows = new Map(employees.map(e => [String(e._id), {
@@ -214,10 +224,12 @@ attendanceRouter.get('/summary', requireRole('Owner', 'Manager'), withBranch({ a
     row.otHours += r.otHours || 0
     row.days[r.date] = r.status
   }
-  const list = [...rows.values()].map(r => ({
-    ...r,
-    estimatedPay: round2(r.payDays * (r.employee.dailyRate || 0))
-  }))
+  const balances = await advanceBalances(req.tenantId, employees.map(e => e._id))
+  const list = [...rows.entries()].map(([id, r]) => {
+    const estimatedPay = round2(r.payDays * (r.employee.dailyRate || 0))
+    const cut = round2(deducted.get(id) || 0)
+    return { ...r, estimatedPay, deducted: cut, netPay: round2(Math.max(0, estimatedPay - cut)), advanceBalance: balances.get(id) || 0 }
+  })
   res.json({
     from,
     to,
@@ -226,7 +238,9 @@ attendanceRouter.get('/summary', requireRole('Owner', 'Manager'), withBranch({ a
     totals: {
       payDays: list.reduce((s, r) => s + r.payDays, 0),
       otHours: list.reduce((s, r) => s + r.otHours, 0),
-      estimatedPay: round2(list.reduce((s, r) => s + r.estimatedPay, 0))
+      estimatedPay: round2(list.reduce((s, r) => s + r.estimatedPay, 0)),
+      deducted: round2(list.reduce((s, r) => s + r.deducted, 0)),
+      netPay: round2(list.reduce((s, r) => s + r.netPay, 0))
     }
   })
 })

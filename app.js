@@ -10,6 +10,7 @@ import userRoutes from './routes/users.js'
 import menuRoutes from './routes/menu.js'
 import orderRoutes from './routes/orders.js'
 import expenseRoutes from './routes/expenses.js'
+import advanceRoutes from './routes/advances.js'
 import reportRoutes from './routes/reports.js'
 import inventoryRoutes from './routes/inventory.js'
 import cashRoutes from './routes/cash.js'
@@ -45,6 +46,7 @@ export function createApp () {
   app.use('/api/menu', menuRoutes)
   app.use('/api/orders', orderRoutes)
   app.use('/api/expenses', expenseRoutes)
+  app.use('/api/advances', advanceRoutes)
   app.use('/api/reports', reportRoutes)
   app.use('/api/inventory', inventoryRoutes)
   app.use('/api/cash', cashRoutes)

@@ -5,6 +5,7 @@ import CashSession from '../models/CashSession.js'
 import CashMovement from '../models/CashMovement.js'
 import Order from '../models/Order.js'
 import Expense from '../models/Expense.js'
+import EmployeeAdvance from '../models/EmployeeAdvance.js'
 import { protect, requireRole, withBranch } from '../middleware/auth.js'
 import { badRequest, notFound, round2, HttpError } from '../utils/http.js'
 import { toBusinessDate, isValidDateKey } from '../utils/dates.js'
@@ -40,13 +41,13 @@ const money = v => {
 |--------------------------------------------------------------------------
 | computeLedger: kuwenta ng kaha para sa isang branch at araw (cash-basis)
 |--------------------------------------------------------------------------
-| Inaasahang cash = opening + cash sales + cash in
+| Inaasahang cash = opening + cash sales + cash in + bayad sa cash advance
 |                   − refunds (void ng bayad na order) − gastos mula kaha
-|                   − cash out / payout
+|                   − cash out / payout − cash advance
 | Hiwalay ang e-wallet (GCash, Maya...) dahil wala ito sa pisikal na kaha.
 */
 export async function computeLedger ({ tenant, branch, date }) {
-  const [session, paymentRows, voided, expenses, movements, refundRows] = await Promise.all([
+  const [session, paymentRows, voided, expenses, movements, refundRows, advances] = await Promise.all([
     CashSession.findOne({ tenant, branch, businessDate: date })
       .populate('openedBy', 'name username').populate('closing.closedBy', 'name username').populate('counts.countedBy', 'name username').lean(),
     Order.aggregate([
@@ -74,7 +75,8 @@ export async function computeLedger ({ tenant, branch, date }) {
       { $unwind: '$refunds' },
       { $match: { 'refunds.businessDate': date } },
       { $project: { orderNumber: 1, method: '$refunds.method', amount: '$refunds.amount', reason: '$refunds.reason', at: '$refunds.refundedAt' } }
-    ])
+    ]),
+    EmployeeAdvance.find({ tenant, branch, date, source: 'Store' }).populate('employee', 'name').populate('recordedBy', 'name username').lean()
   ])
 
   const timeline = []
@@ -156,10 +158,27 @@ export async function computeLedger ({ tenant, branch, date }) {
     })
   }
 
+  // Cash advance: ibinigay (OUT) at ibinalik (IN) ng empleyado
+  let advanceOut = 0
+  let advanceIn = 0
+  for (const a of advances) {
+    const given = a.kind === 'Advance'
+    if (a.method === 'Cash') {
+      if (given) advanceOut += a.amount
+      else advanceIn += a.amount
+    } else {
+      wallet(a.method)[given ? 'out' : 'in'] += a.amount
+    }
+    timeline.push({
+      at: a.createdAt, kind: given ? 'Advance' : 'Advance Payment', direction: given ? 'OUT' : 'IN', method: a.method, amount: a.amount,
+      label: a.employee?.name || '—', note: a.remarks, by: a.recordedBy?.name || a.recordedBy?.username, ref: a._id, advanceId: a._id
+    })
+  }
+
   timeline.sort((a, b) => new Date(b.at) - new Date(a.at))
 
   const opening = session?.openingCash || 0
-  const expected = round2(opening + cashSales + cashIn - refunds - expenseTotal - cashOut)
+  const expected = round2(opening + cashSales + cashIn + advanceIn - refunds - expenseTotal - cashOut - advanceOut)
 
   return {
     date,
@@ -171,6 +190,8 @@ export async function computeLedger ({ tenant, branch, date }) {
       refunds: round2(refunds),
       expenses: round2(expenseTotal),
       cashOut: round2(cashOut),
+      advanceOut: round2(advanceOut),
+      advanceIn: round2(advanceIn),
       ownerIn: round2(ownerIn),
       ownerOut: round2(ownerOut),
       expected
@@ -213,7 +234,7 @@ router.get('/ledger', CASH_ROLES, withBranch(), async (req, res) => {
     if (ledger.session) ledger.session.counts = hideResult(ledger.session.counts)
     ledger.summary = { opening: ledger.summary.opening }
     ledger.wallets = []
-    ledger.timeline = ledger.timeline.filter(t => t.movementId)
+    ledger.timeline = ledger.timeline.filter(t => t.movementId || t.advanceId)
   }
 
   ledger.denominations = DENOMINATIONS

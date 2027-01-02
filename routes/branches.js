@@ -2,6 +2,7 @@ import { Router } from 'express'
 import Branch from '../models/Branch.js'
 import Order from '../models/Order.js'
 import Expense from '../models/Expense.js'
+import EmployeeAdvance from '../models/EmployeeAdvance.js'
 import CashSession from '../models/CashSession.js'
 import Employee from '../models/Employee.js'
 import InventoryTransaction from '../models/InventoryTransaction.js'
@@ -60,7 +61,7 @@ router.delete('/:id', requireRole('Owner'), async (req, res) => {
   if (!branch) throw notFound('Hindi nahanap ang branch.')
   const q = { tenant: req.tenantId, branch: branch._id }
   const checks = [
-    [Order, 'orders'], [Expense, 'gastos'], [CashSession, 'kaha'], [Employee, 'empleyado'],
+    [Order, 'orders'], [Expense, 'gastos'], [CashSession, 'kaha'], [Employee, 'empleyado'], [EmployeeAdvance, 'cash advance'],
     [InventoryTransaction, 'galaw ng stock'], [HistoricalDay, 'na-import na records']
   ]
   for (const [Model, what] of checks) {
